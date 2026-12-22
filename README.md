@@ -1,6 +1,6 @@
-# modeless
+# Zen Editor
 
-A fast, modeless terminal text editor written in Rust. Typing inserts text at once. There are no Normal or Insert modes.
+A fast, calm, modeless terminal text editor written in Rust. Typing inserts text at once. There are no Normal or Insert modes.
 
 Status: early prototype.
 
@@ -9,16 +9,16 @@ Status: early prototype.
 You need the latest stable Rust.
 
 ```sh
-cargo run --release -p modeless-tui -- file.txt   # open one file
-cargo run --release -p modeless-tui -- a.rs b.rs  # open many files
-cargo run --release -p modeless-tui               # start with an empty buffer
+cargo run --release -p zen-tui -- file.txt   # open one file
+cargo run --release -p zen-tui -- a.rs b.rs  # open many files
+cargo run --release -p zen-tui               # start with an empty buffer
 ```
 
-To install the `ml` command:
+To install the `zen` command:
 
 ```sh
 cargo install --path crates/tui
-ml file.txt
+zen file.txt
 ```
 
 ## Keys
@@ -42,7 +42,7 @@ Mouse: click to place the cursor, drag to select, use the wheel to scroll, click
 ## Layout
 
 - `crates/core` - text engine (`ropey`), cursor, selection, file I/O
-- `crates/tui` - `ratatui` frontend, binary `ml`
+- `crates/tui` - `ratatui` frontend, binary `zen`
 - `crates/plugin` - Lua plugin host (placeholder)
 - `crates/lsp` - optional LSP client (placeholder)
 

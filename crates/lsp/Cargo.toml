@@ -1,5 +1,5 @@
 [package]
-name = "modeless-lsp"
+name = "zen-lsp"
 version.workspace = true
 edition.workspace = true
 

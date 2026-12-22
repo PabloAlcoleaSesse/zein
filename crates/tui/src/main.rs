@@ -1,4 +1,4 @@
-use modeless_core::Buffer;
+use zen_core::Buffer;
 use ratatui::{
     DefaultTerminal, Frame,
     crossterm::{

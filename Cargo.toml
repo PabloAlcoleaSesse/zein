@@ -9,7 +9,7 @@ edition = "2024"
 [workspace.dependencies]
 ropey = "1.6"
 ratatui = "0.30"
-modeless-core = { path = "crates/core" }
+zen-core = { path = "crates/core" }
 
 [profile.release]
 lto = "thin"

@@ -1,12 +1,12 @@
 [package]
-name = "modeless-tui"
+name = "zen-tui"
 version.workspace = true
 edition.workspace = true
 
 [[bin]]
-name = "ml"
+name = "zen"
 path = "src/main.rs"
 
 [dependencies]
-modeless-core.workspace = true
+zen-core.workspace = true
 ratatui.workspace = true

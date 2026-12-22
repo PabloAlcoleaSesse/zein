@@ -650,29 +650,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "modeless-core"
-version = "0.1.0"
-dependencies = [
- "ropey",
-]
-
-[[package]]
-name = "modeless-lsp"
-version = "0.1.0"
-
-[[package]]
-name = "modeless-plugin"
-version = "0.1.0"
-
-[[package]]
-name = "modeless-tui"
-version = "0.1.0"
-dependencies = [
- "modeless-core",
- "ratatui",
-]
-
-[[package]]
 name = "nix"
 version = "0.29.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1768,3 +1745,26 @@ name = "wit-bindgen"
 version = "0.57.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
+
+[[package]]
+name = "zen-core"
+version = "0.1.0"
+dependencies = [
+ "ropey",
+]
+
+[[package]]
+name = "zen-lsp"
+version = "0.1.0"
+
+[[package]]
+name = "zen-plugin"
+version = "0.1.0"
+
+[[package]]
+name = "zen-tui"
+version = "0.1.0"
+dependencies = [
+ "ratatui",
+ "zen-core",
+]

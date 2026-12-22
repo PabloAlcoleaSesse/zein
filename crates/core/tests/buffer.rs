@@ -1,4 +1,4 @@
-use modeless_core::Buffer;
+use zen_core::Buffer;
 
 fn buf(s: &str) -> Buffer {
     Buffer::from_str(s)
@@ -69,7 +69,7 @@ fn line_helpers_strip_newline() {
 
 #[test]
 fn save_and_open_roundtrip() {
-    let dir = std::env::temp_dir().join(format!("modeless-test-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("zen-test-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("a.txt");
     let mut b = Buffer::open(&path).unwrap(); // missing file = empty buffer
