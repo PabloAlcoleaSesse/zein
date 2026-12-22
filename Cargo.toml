@@ -1,0 +1,15 @@
+[workspace]
+resolver = "3"
+members = ["crates/core", "crates/tui", "crates/plugin", "crates/lsp"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+
+[workspace.dependencies]
+ropey = "1.6"
+ratatui = "0.30"
+modeless-core = { path = "crates/core" }
+
+[profile.release]
+lto = "thin"
