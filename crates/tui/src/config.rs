@@ -8,6 +8,7 @@ use ratatui::style::Color;
 use std::{collections::HashMap, path::PathBuf};
 use zen_syntax::Class;
 
+#[derive(Clone)]
 pub struct Theme {
     pub name: &'static str,
     pub gutter: Color,
@@ -15,10 +16,16 @@ pub struct Theme {
     pub accent: Color,
     pub popup_bg: Color,
     pub bar_bg: Color,
+    /// The background of the editor and of the sidebar. `Reset` keeps the terminal background.
+    pub bg: Color,
+    pub fg: Color,
+    pub side_bg: Color,
     pub tab_active_fg: Color,
     pub tab_active_bg: Color,
     pub status_fg: Color,
     pub status_bg: Color,
+    /// The background of the line with the cursor. `Reset` means no highlight.
+    pub line: Color,
     pub dir: Color,
     pub error: Color,
     pub warning: Color,
@@ -54,6 +61,7 @@ fn rgb(hex: u32) -> Color {
 impl Theme {
     pub fn by_name(name: &str) -> Option<Theme> {
         match name {
+            "terminal" => Some(Self::terminal()),
             "zen-dark" => Some(Self::dark()),
             "zen-light" => Some(Self::light()),
             "mono" => Some(Self::mono()),
@@ -61,12 +69,26 @@ impl Theme {
         }
     }
 
-    const NAMES: [&'static str; 3] = ["zen-dark", "zen-light", "mono"];
+    const NAMES: [&'static str; 4] = ["terminal", "zen-dark", "zen-light", "mono"];
+
+    /// For the themes that use the colours of the terminal: make the sidebar and the bars a little
+    /// darker than the background of the terminal, and tint the line of the cursor. Other themes stay.
+    pub fn tinted(mut self, background: Option<(u8, u8, u8)>) -> Theme {
+        use super::probe;
+        let Some(bg) = background.filter(|_| matches!(self.name, "terminal" | "mono")) else { return self };
+        let color = |(r, g, b)| Color::Rgb(r, g, b);
+        let chrome = color(probe::chrome(bg));
+        (self.side_bg, self.bar_bg, self.status_bg) = (chrome, chrome, chrome);
+        self.line = color(probe::line(bg));
+        // The active tab joins the editor: it keeps the background of the terminal.
+        (self.tab_active_bg, self.tab_active_fg) = (Color::Reset, self.accent);
+        self
+    }
 
     /// The theme after this one in the list.
     pub fn next(&self) -> Theme {
         let i = Self::NAMES.iter().position(|n| *n == self.name).unwrap_or(0);
-        Self::by_name(Self::NAMES[(i + 1) % Self::NAMES.len()]).unwrap_or_else(Self::dark)
+        Self::by_name(Self::NAMES[(i + 1) % Self::NAMES.len()]).unwrap_or_else(Self::terminal)
     }
 
     pub fn syntax(&self, class: Class) -> Option<Color> {
@@ -89,6 +111,10 @@ impl Theme {
             "tab_active_bg" => &mut self.tab_active_bg,
             "status_fg" => &mut self.status_fg,
             "status_bg" => &mut self.status_bg,
+            "bg" => &mut self.bg,
+            "fg" => &mut self.fg,
+            "side_bg" => &mut self.side_bg,
+            "line" => &mut self.line,
             "dir" => &mut self.dir,
             "error" => &mut self.error,
             "warning" => &mut self.warning,
@@ -99,6 +125,49 @@ impl Theme {
         };
         *slot = c;
         true
+    }
+
+    /// Only the 16 colours of the terminal palette. The theme of the terminal shows through.
+    fn terminal() -> Theme {
+        let syntax = [
+            (Class::Keyword, Color::Magenta),
+            (Class::String, Color::Green),
+            (Class::Escape, Color::Cyan),
+            (Class::Comment, Color::DarkGray),
+            (Class::Function, Color::Blue),
+            (Class::Type, Color::Yellow),
+            (Class::Number, Color::Yellow),
+            (Class::Constant, Color::Yellow),
+            (Class::Operator, Color::Cyan),
+            (Class::Property, Color::Red),
+            (Class::Attribute, Color::Yellow),
+            (Class::Tag, Color::Red),
+            (Class::Heading, Color::Red),
+            (Class::Link, Color::Blue),
+        ];
+        Theme {
+            name: "terminal",
+            gutter: Color::DarkGray,
+            selection: Color::DarkGray,
+            accent: Color::Cyan,
+            popup_bg: Color::Reset,
+            bar_bg: Color::Reset,
+            bg: Color::Reset,
+            fg: Color::Reset,
+            side_bg: Color::Reset,
+            tab_active_fg: Color::Black,
+            tab_active_bg: Color::Cyan,
+            status_fg: Color::Reset,
+            status_bg: Color::Reset,
+            line: Color::Reset,
+            dir: Color::Blue,
+            error: Color::Red,
+            warning: Color::Yellow,
+            git_added: Color::Green,
+            git_modified: Color::Yellow,
+            git_deleted: Color::Red,
+            syntax: syntax.into_iter().collect(),
+        }
     }
 
     fn dark() -> Theme {
@@ -123,12 +192,16 @@ impl Theme {
             gutter: rgb(0x5c6370),
             selection: rgb(0x3e4451),
             accent: rgb(0x56b6c2),
-            popup_bg: rgb(0x21252b),
-            bar_bg: rgb(0x282c34),
-            tab_active_fg: Color::Black,
-            tab_active_bg: rgb(0x56b6c2),
-            status_fg: Color::Black,
-            status_bg: rgb(0xabb2bf),
+            popup_bg: rgb(0x2c313a),
+            bar_bg: rgb(0x21252b),
+            bg: rgb(0x282c34),
+            fg: rgb(0xabb2bf),
+            side_bg: rgb(0x21252b),
+            tab_active_fg: rgb(0xe6e9ef),
+            tab_active_bg: rgb(0x282c34),
+            status_fg: rgb(0xabb2bf),
+            status_bg: rgb(0x21252b),
+            line: rgb(0x2c313a),
             dir: rgb(0x61afef),
             error: rgb(0xe06c75),
             warning: rgb(0xe5c07b),
@@ -161,12 +234,16 @@ impl Theme {
             gutter: rgb(0x9d9d9f),
             selection: rgb(0xd0d8f0),
             accent: rgb(0x4078f2),
-            popup_bg: rgb(0xeaeaeb),
-            bar_bg: rgb(0xe5e5e6),
-            tab_active_fg: Color::White,
-            tab_active_bg: rgb(0x4078f2),
-            status_fg: Color::White,
-            status_bg: rgb(0x5c6370),
+            popup_bg: rgb(0xeff0f1),
+            bar_bg: rgb(0xe9e9ea),
+            bg: rgb(0xfafafa),
+            fg: rgb(0x383a42),
+            side_bg: rgb(0xf0f0f1),
+            tab_active_fg: rgb(0x383a42),
+            tab_active_bg: rgb(0xfafafa),
+            status_fg: rgb(0x383a42),
+            status_bg: rgb(0xe9e9ea),
+            line: rgb(0xefefef),
             dir: rgb(0x4078f2),
             error: rgb(0xe45649),
             warning: rgb(0xb76b01),
@@ -182,7 +259,7 @@ impl Theme {
         Theme {
             name: "mono",
             syntax: HashMap::new(),
-            ..Self::dark()
+            ..Self::terminal()
         }
     }
 }
@@ -191,6 +268,12 @@ pub struct Config {
     pub tab_size: usize,
     pub use_tabs: bool,
     pub sidebar: bool,
+    pub sidebar_right: bool,
+    /// Nerd Font icons in the sidebar and the top bar.
+    pub icons: bool,
+    /// The name in the greeting of the start menu.
+    pub name: Option<String>,
+    pub sidebar_width: u16,
     pub auto_pairs: bool,
     pub theme: Theme,
     /// Language name to the command line of its language server.
@@ -224,8 +307,12 @@ impl Config {
             tab_size: 4,
             use_tabs: false,
             sidebar: true,
+            sidebar_right: false,
+            icons: true,
+            name: None,
+            sidebar_width: 28,
             auto_pairs: true,
-            theme: Theme::dark(),
+            theme: Theme::terminal(),
             lsp: HashMap::new(),
         };
         let mut warns = vec![];
@@ -270,10 +357,21 @@ impl Config {
             },
             "use_tabs" => self.use_tabs = parse_bool(value)?,
             "sidebar" => self.sidebar = parse_bool(value)?,
+            "icons" => self.icons = parse_bool(value)?,
+            "name" => self.name = Some(parse_string(value).ok_or("name is a string")?),
+            "sidebar_side" => match parse_string(value).as_deref() {
+                Some("left") => self.sidebar_right = false,
+                Some("right") => self.sidebar_right = true,
+                _ => return Err("sidebar_side is \"left\" or \"right\"".into()),
+            },
+            "sidebar_width" => match value.parse::<u16>() {
+                Ok(n @ 10..=80) => self.sidebar_width = n,
+                _ => return Err("sidebar_width is a number from 10 to 80".into()),
+            },
             "auto_pairs" => self.auto_pairs = parse_bool(value)?,
             "theme" => {
                 let name = parse_string(value).ok_or("a theme name is a string")?;
-                self.theme = Theme::by_name(&name).ok_or(format!("unknown theme `{name}` (zen-dark, zen-light, mono)"))?;
+                self.theme = Theme::by_name(&name).ok_or(format!("unknown theme `{name}` (terminal, zen-dark, zen-light, mono)"))?;
             }
             _ => return Err(format!("unknown key `{key}`")),
         }
@@ -350,7 +448,7 @@ mod tests {
         assert_eq!(c.tab_size, 4);
         assert!(!c.use_tabs && c.sidebar && c.auto_pairs);
         assert_eq!(c.indent_unit(), "    ");
-        assert_eq!(c.theme.name, "zen-dark");
+        assert_eq!(c.theme.name, "terminal");
         assert!(w.is_empty());
     }
 
@@ -387,7 +485,7 @@ mod tests {
             assert!(w[i].contains(&format!("line {line}")), "{w:?}");
         }
         assert_eq!(c.tab_size, 4);
-        assert_eq!(c.theme.name, "zen-dark");
+        assert_eq!(c.theme.name, "terminal");
     }
 
     #[test]
@@ -395,6 +493,47 @@ mod tests {
         assert_eq!(Config::parse("tab_size = 0").1.len(), 1);
         assert_eq!(Config::parse("tab_size = 100").1.len(), 1);
         assert_eq!(Config::parse("tab_size = 8").0.tab_size, 8);
+    }
+
+    #[test]
+    fn the_name_for_the_greeting() {
+        assert_eq!(Config::parse("").0.name, None);
+        assert_eq!(Config::parse("name = \"Ana\"").0.name.as_deref(), Some("Ana"));
+        assert_eq!(Config::parse("name = 5").1.len(), 1);
+    }
+
+    #[test]
+    fn sidebar_side_and_width() {
+        let (c, w) = Config::parse("");
+        assert!(!c.sidebar_right && c.sidebar_width == 28 && w.is_empty());
+        let (c, w) = Config::parse("sidebar_side = \"right\"\nsidebar_width = 40\n");
+        assert!(c.sidebar_right && c.sidebar_width == 40 && w.is_empty(), "{w:?}");
+        assert!(!Config::parse("sidebar_side = \"left\"").0.sidebar_right);
+        assert_eq!(Config::parse("sidebar_side = \"top\"").1.len(), 1);
+        assert_eq!(Config::parse("sidebar_width = 5").1.len(), 1);
+        assert_eq!(Config::parse("sidebar_width = 200").1.len(), 1);
+    }
+
+    #[test]
+    fn the_default_theme_uses_only_the_colours_of_the_terminal() {
+        let (c, _) = Config::parse("");
+        assert_eq!(c.theme.name, "terminal");
+        let t = &c.theme;
+        let slots = [t.gutter, t.selection, t.accent, t.popup_bg, t.bar_bg, t.bg, t.fg, t.side_bg, t.tab_active_fg, t.tab_active_bg, t.status_fg, t.status_bg, t.line, t.dir, t.error, t.warning, t.git_added, t.git_modified, t.git_deleted];
+        let classes = CLASSES.iter().filter_map(|(_, class)| t.syntax(*class));
+        assert!(slots.into_iter().chain(classes).all(|c| !matches!(c, Color::Rgb(..) | Color::Indexed(16..))));
+        assert!(t.syntax(Class::Keyword).is_some());
+    }
+
+    #[test]
+    fn the_switch_theme_command_goes_through_all_themes() {
+        let mut t = Theme::by_name("terminal").unwrap();
+        let mut seen = vec![t.name];
+        for _ in 0..4 {
+            t = t.next();
+            seen.push(t.name);
+        }
+        assert_eq!(seen, ["terminal", "zen-dark", "zen-light", "mono", "terminal"]);
     }
 
     #[test]

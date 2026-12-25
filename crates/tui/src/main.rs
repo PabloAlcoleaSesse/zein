@@ -1,4 +1,7 @@
 mod config;
+mod create;
+mod icons;
+mod probe;
 mod disk;
 mod draw;
 mod git;
@@ -6,8 +9,10 @@ mod highlight;
 mod keys;
 mod lsp;
 mod overlay;
+mod recent;
 mod recovery;
 mod session;
+mod start;
 mod width;
 
 use config::Config;
@@ -17,8 +22,10 @@ use zen_lsp::{CompletionItem, Event as LspEvent, SyncKind};
 use zen_syntax::{Lang, lang_for_path};
 use ratatui::{
     DefaultTerminal,
+    backend::CrosstermBackend,
     crossterm::{
         execute,
+        terminal::{Clear, ClearType},
         event::{
             self, DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste, EnableFocusChange, EnableMouseCapture,
             Event, KeyboardEnhancementFlags, MouseEventKind, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
@@ -34,7 +41,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-const SIDEBAR_WIDTH: u16 = 28;
 static NEXT_DOC: AtomicU64 = AtomicU64::new(1);
 
 struct Doc {
@@ -130,6 +136,9 @@ struct App {
     tree: Vec<Node>,
     sel: usize,
     sidebar: bool,
+    side_width: u16,
+    side_drag: bool, // the mouse drags the border of the sidebar
+    body: Rect,      // the area of the sidebar and the editor in the last frame
     focus: Focus,
     keyboard_enhanced: bool,
     msg: String,
@@ -161,8 +170,17 @@ struct App {
     find_from: usize, // where an incremental find starts
     last_query: String,
     find_regex: bool, // Find uses regular expressions
+    switch_to: Option<PathBuf>, // quit, and open this folder as the project
+    start: Option<start::Start>, // the start menu, while it shows
+    start_rows: Vec<(u16, start::Hit)>, // where its rows are, for the mouse
     // Layout of the last frame. The mouse handler uses it.
     tab_hits: Vec<(u16, u16)>,
+    top_hits: Vec<(u16, u16, keys::Cmd)>, // the buttons of the top bar
+    run_request: Option<(String, Vec<String>)>,
+    target: Option<icons::RunTarget>, // what the run button starts
+    hover: (u16, u16),                // where the mouse is
+    branch: String, // the Git branch, or empty
+    terminal_bg: Option<(u8, u8, u8)>, // the background of the terminal, if it told us
     side_area: Rect,
     side_off: usize,
     edit_area: Rect,
@@ -177,6 +195,9 @@ impl App {
             tree: list_dir(&std::env::current_dir().unwrap_or_default(), 0),
             sel: 0,
             sidebar: cfg.sidebar,
+            side_width: cfg.sidebar_width,
+            side_drag: false,
+            body: Rect::default(),
             focus: Focus::Editor,
             keyboard_enhanced: false,
             msg: String::new(),
@@ -208,7 +229,16 @@ impl App {
             find_from: 0,
             last_query: String::new(),
             find_regex: false,
+            switch_to: None,
+            start: None,
+            start_rows: vec![],
             tab_hits: vec![],
+            top_hits: vec![],
+            run_request: None,
+            target: None,
+            hover: (u16::MAX, u16::MAX),
+            branch: String::new(),
+            terminal_bg: None,
             side_area: Rect::default(),
             side_off: 0,
             edit_area: Rect::default(),
@@ -241,7 +271,7 @@ impl App {
         (d.sx, d.sy) = (sx, sy.min(d.buf.line_count() - 1));
         if let Some(&area) = self.pane_rects.get(i) {
             self.edit_area = area;
-            self.gutter = (d.buf.line_count().to_string().len() as u16 + 3).max(5);
+            self.gutter = (d.buf.line_count().to_string().len() as u16 + 4).max(6);
         }
         self.focus = Focus::Editor;
     }
@@ -427,7 +457,7 @@ impl App {
     fn follow_cursor(&mut self) {
         let tab = self.cfg.tab_size;
         let h = self.edit_area.height as usize;
-        let w = self.edit_area.width.saturating_sub(self.gutter) as usize;
+        let w = self.edit_area.width.saturating_sub(self.gutter + 1) as usize; // one column is the scrollbar
         let d = self.doc();
         let (l, c) = d.buf.line_col();
         if h > 0 {
@@ -630,9 +660,12 @@ impl App {
         }
         let replies: Vec<_> = self.git.replies().collect();
         for reply in replies {
-            self.git_pending = self.git_pending.saturating_sub(1);
+            if !matches!(reply, git::Reply::Branch(_)) {
+                self.git_pending = self.git_pending.saturating_sub(1);
+            }
             match reply {
                 git::Reply::Status(map) => self.git_status = map,
+                git::Reply::Branch(name) => self.branch = name,
                 git::Reply::Marks { doc, version, marks } => {
                     if let Some(d) = self.docs.iter_mut().find(|d| d.id == doc) {
                         d.git_working = false;
@@ -712,6 +745,14 @@ fn lsp_path(d: &Doc) -> Option<PathBuf> {
 fn run(term: &mut DefaultTerminal, app: &mut App) -> io::Result<()> {
     // The first frame comes before git, the language server and the highlighter start.
     term.draw(|f| app.draw(f))?;
+    if app.terminal_bg.is_none()
+        && let Some(bg) = probe::background()
+    {
+        // The terminal told its colour: draw again with the tint.
+        app.terminal_bg = Some(bg);
+        app.cfg.theme = app.cfg.theme.clone().tinted(Some(bg));
+        term.draw(|f| app.draw(f))?;
+    }
     if enhanced_keyboard() {
         app.keyboard_enhanced = execute!(io::stdout(), PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)).is_ok();
     }
@@ -729,7 +770,13 @@ fn run(term: &mut DefaultTerminal, app: &mut App) -> io::Result<()> {
                 break;
             }
             match event::read()? {
-                Event::Mouse(m) if m.kind == MouseEventKind::Moved => continue, // no redraw
+                Event::Mouse(m) if m.kind == MouseEventKind::Moved => {
+                    // Redraw only if the mouse moved onto something else.
+                    if app.on_hover(m) {
+                        break;
+                    }
+                    continue;
+                }
                 Event::Key(k) => app.on_key(k),
                 Event::Paste(text) => app.paste(&text),
                 Event::Mouse(m) => app.on_mouse(m),
@@ -738,8 +785,33 @@ fn run(term: &mut DefaultTerminal, app: &mut App) -> io::Result<()> {
             }
             break;
         }
+        if let Some((program, args)) = app.run_request.take() {
+            run_outside(term, app, &program, &args)?;
+        }
     }
     Ok(())
+}
+
+/// Leave the editor, run a program in the real terminal, and come back when the user presses Enter.
+fn run_outside(term: &mut DefaultTerminal, app: &mut App, program: &str, args: &[String]) -> io::Result<()> {
+    let _ = execute!(io::stdout(), DisableMouseCapture, DisableBracketedPaste, DisableFocusChange);
+    if app.keyboard_enhanced {
+        let _ = execute!(io::stdout(), PopKeyboardEnhancementFlags);
+    }
+    ratatui::restore();
+    println!("$ {program} {}\n", args.join(" "));
+    let status = std::process::Command::new(program).args(args).current_dir(&app.root).status();
+    match status {
+        Ok(s) => println!("\n[{s}] Press Enter to go back to Zen."),
+        Err(e) => println!("\nCannot start {program}: {e}. Press Enter to go back to Zen."),
+    }
+    let _ = io::stdin().read_line(&mut String::new());
+    *term = ratatui::init();
+    execute!(io::stdout(), EnableMouseCapture, EnableBracketedPaste, EnableFocusChange)?;
+    if app.keyboard_enhanced {
+        let _ = execute!(io::stdout(), PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES));
+    }
+    term.clear()
 }
 
 fn enhanced_keyboard() -> bool {
@@ -755,45 +827,82 @@ fn enhanced_keyboard() -> bool {
 }
 
 fn main() -> io::Result<()> {
-    let (cfg, warnings) = Config::load();
-    let files: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
-    let cwd = std::env::current_dir().unwrap_or_default();
-    // Without file names, the editor opens the files of the last session in this folder.
-    let remember = files.is_empty();
-    let mut app = App::new(files, cfg);
-    if remember {
-        match session::Session::load(&cwd) {
-            Some(s) => app.restore(&s),
-            None => {
-                // The first start shows the tutorial once.
-                let seen = session::state_dir().map(|d| d.join("tutorial-seen"));
-                if seen.as_ref().is_some_and(|p| !p.exists()) {
-                    app.open_tutorial();
-                    if let Some(p) = seen {
-                        let _ = p.parent().map(fs::create_dir_all);
-                        let _ = fs::write(p, "");
-                    }
-                }
-            }
+    let (folder, mut files) = start::split_args(std::env::args_os().skip(1).map(PathBuf::from).collect());
+    if let Some(folder) = folder {
+        // Relative file names are relative to the folder where the user typed the command.
+        files = files.into_iter().map(|f| std::path::absolute(&f).unwrap_or(f)).collect();
+        if let Err(e) = std::env::set_current_dir(&folder) {
+            eprintln!("zen: cannot open {}: {e}", folder.display());
+            std::process::exit(1);
         }
-    }
-    if let Some(w) = warnings.first() {
-        app.msg = w.clone();
     }
     let mut term = ratatui::init();
     execute!(io::stdout(), EnableMouseCapture, EnableBracketedPaste, EnableFocusChange)?;
-    let res = run(&mut term, &mut app);
-    if app.keyboard_enhanced {
-        let _ = execute!(io::stdout(), PopKeyboardEnhancementFlags);
-    }
+    // One round for each project. The menu can switch to another folder, and then the next round starts.
+    let mut from_menu = false;
+    let result = loop {
+        let (cfg, warnings) = Config::load();
+        let cwd = std::env::current_dir().unwrap_or_default();
+        // Without file names, the editor shows the start menu for this folder.
+        let remember = files.is_empty();
+        let mut app = App::new(std::mem::take(&mut files), cfg);
+        // After the first round the answer is known. In the first round `run` asks after the first frame.
+        app.terminal_bg = probe::cached();
+        app.cfg.theme = app.cfg.theme.clone().tinted(app.terminal_bg);
+        let had_session = remember && session::Session::load(&cwd).is_some();
+        if remember && from_menu {
+            // The user chose this folder in the menu: show its last session, or its files.
+            match session::Session::load(&cwd) {
+                Some(s) => app.restore(&s),
+                None => {
+                    app.sidebar = true;
+                    app.focus = Focus::Sidebar;
+                }
+            }
+        } else if remember {
+            // The menu always shows. On the first start it offers the tour once.
+            let seen = session::state_dir().map(|d| d.join("tutorial-seen"));
+            let first_start = seen.as_ref().is_some_and(|p| !p.exists());
+            if let Some(p) = seen.filter(|_| first_start) {
+                let _ = p.parent().map(fs::create_dir_all);
+                let _ = fs::write(p, "");
+            }
+            app.show_start(session::Session::load(&cwd), first_start);
+        }
+        if let Some(w) = warnings.first() {
+            app.msg = w.clone();
+        }
+        let res = run(&mut term, &mut app);
+        if app.keyboard_enhanced {
+            let _ = execute!(io::stdout(), PopKeyboardEnhancementFlags);
+        }
+        // A folder is a recent project if the user opened a file in it.
+        if app.docs.iter().any(|d| d.buf.path.is_some()) {
+            let mut list = recent::load();
+            recent::push(&mut list, cwd.clone());
+            recent::save(&list);
+        }
+        // A session that the user did not open stays for the next start.
+        if remember && !(had_session && app.docs.iter().all(|d| d.buf.path.is_none())) {
+            app.session().save(&cwd);
+        }
+        let switch = app.switch_to.take();
+        if res.is_ok() && app.quit && let Some(disk) = app.disk.take() {
+            let sources = app.docs.into_iter().filter_map(|doc| doc.recovery_source).collect();
+            disk.finish(sources);
+        }
+        match switch {
+            Some(dir) if res.is_ok() && std::env::set_current_dir(&dir).is_ok() => {
+                from_menu = true;
+                // A new screen for the new project. `Terminal::clear` asks the terminal where the
+                // cursor is and waits for the answer, so this clears with a plain code instead.
+                let _ = execute!(io::stdout(), Clear(ClearType::All));
+                term = DefaultTerminal::new(CrosstermBackend::new(io::stdout()))?;
+            }
+            _ => break res,
+        }
+    };
     let _ = execute!(io::stdout(), DisableMouseCapture, DisableBracketedPaste, DisableFocusChange);
     ratatui::restore();
-    if remember {
-        app.session().save(&cwd);
-    }
-    if res.is_ok() && app.quit && let Some(disk) = app.disk.take() {
-        let sources = app.docs.into_iter().filter_map(|doc| doc.recovery_source).collect();
-        disk.finish(sources);
-    }
-    res
+    result
 }

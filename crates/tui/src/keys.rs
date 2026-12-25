@@ -1,4 +1,4 @@
-use super::{App, Buffer, Doc, Focus, Pane, Req};
+use super::{App, Buffer, Doc, Focus, Pane, Req, config::Config, icons};
 use super::overlay::{Overlay, Picker, SearchBar};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use std::{io::{self, Write}, sync::{Arc, atomic::AtomicBool}};
@@ -18,8 +18,11 @@ pub(super) enum Cmd {
     Find,
     Replace,
     Regex,
+    NewFile,
+    NewFolder,
     GotoLine,
     Duplicate,
+    SelectNext,
     MoveUp,
     MoveDown,
     Indent,
@@ -27,6 +30,11 @@ pub(super) enum Cmd {
     DeleteWordLeft,
     ToggleSidebar,
     FocusSidebar,
+    SidebarWider,
+    SidebarNarrower,
+    Run,
+    RunTarget,
+    Settings,
     PrevTab,
     NextTab,
     Files,
@@ -52,6 +60,8 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
     (Cmd::Find, "Find", "Ctrl+F"),
     (Cmd::Replace, "Find and replace", "Ctrl+R"),
     (Cmd::Regex, "Find with regular expressions on or off", "Alt+R"),
+    (Cmd::NewFile, "New file", "Alt+N"),
+    (Cmd::NewFolder, "New folder", ""),
     (Cmd::GotoLine, "Go to line", "Ctrl+G"),
     (Cmd::Undo, "Undo", "Ctrl+Z"),
     (Cmd::Redo, "Redo", "Ctrl+Y"),
@@ -59,7 +69,8 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
     (Cmd::Cut, "Cut", "Ctrl+X"),
     (Cmd::Paste, "Paste", "Ctrl+V"),
     (Cmd::SelectAll, "Select all", "Ctrl+A"),
-    (Cmd::Duplicate, "Duplicate line", "Ctrl+D"),
+    (Cmd::SelectNext, "Select the next match, add a cursor", "Ctrl+D"),
+    (Cmd::Duplicate, "Duplicate line", "Ctrl+Shift+D or Alt+Shift+Down"),
     (Cmd::MoveUp, "Move line up", "Alt+Up"),
     (Cmd::MoveDown, "Move line down", "Alt+Down"),
     (Cmd::Indent, "Indent lines", "Tab"),
@@ -71,6 +82,11 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
     (Cmd::NextTab, "Next tab", "Ctrl+PageDown"),
     (Cmd::ToggleSidebar, "Show or hide the sidebar", "Ctrl+B"),
     (Cmd::FocusSidebar, "Move focus between sidebar and editor", "Ctrl+E"),
+    (Cmd::SidebarWider, "Make the sidebar wider", "Alt+."),
+    (Cmd::SidebarNarrower, "Make the sidebar narrower", "Alt+,"),
+    (Cmd::Run, "Run the file or the project", "F5"),
+    (Cmd::RunTarget, "Choose what the run button starts", "Shift+F5"),
+    (Cmd::Settings, "Open the settings file", ""),
     (Cmd::Definition, "Go to definition", "F12"),
     (Cmd::Hover, "Show information about the code", "F2"),
     (Cmd::Complete, "Complete the word", "Ctrl+Space"),
@@ -99,6 +115,7 @@ impl Cmd {
                 | Regex
                 | GotoLine
                 | Duplicate
+                | SelectNext
                 | MoveUp
                 | MoveDown
                 | Indent
@@ -112,17 +129,34 @@ impl Cmd {
     }
 }
 
+/// Does this key edit at every cursor? These keys do, and they keep the cursors.
+fn edits_all_cursors(k: &KeyEvent, command: Option<Cmd>) -> bool {
+    let plain = !k.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+    match command {
+        Some(cmd) => matches!(cmd, Cmd::SelectNext | Cmd::Paste),
+        None => plain && matches!(k.code, KeyCode::Char(_) | KeyCode::Backspace | KeyCode::Delete | KeyCode::Enter | KeyCode::Tab),
+    }
+}
+
 fn key_cmd(k: &KeyEvent) -> Option<Cmd> {
     let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
     let alt = k.modifiers.contains(KeyModifiers::ALT);
+    let shift = k.modifiers.contains(KeyModifiers::SHIFT);
     Some(match k.code {
         KeyCode::F(1) => Cmd::Palette,
         KeyCode::F(2) => Cmd::Hover,
+        KeyCode::F(5) if shift => Cmd::RunTarget,
+        KeyCode::F(5) => Cmd::Run,
         KeyCode::F(8) => Cmd::NextProblem,
         KeyCode::F(6) => Cmd::NextPane,
         KeyCode::F(12) => Cmd::Definition,
         KeyCode::BackTab => Cmd::Unindent,
         KeyCode::Char('r') if alt && !ctrl => Cmd::Regex,
+        KeyCode::Char('n') if alt && !ctrl => Cmd::NewFile,
+        KeyCode::Char('.') if alt && !ctrl => Cmd::SidebarWider,
+        KeyCode::Char(',') if alt && !ctrl => Cmd::SidebarNarrower,
+        KeyCode::Char('d' | 'D') if ctrl && k.modifiers.contains(KeyModifiers::SHIFT) => Cmd::Duplicate,
+        KeyCode::Down if alt && k.modifiers.contains(KeyModifiers::SHIFT) => Cmd::Duplicate,
         KeyCode::Up if alt => Cmd::MoveUp,
         KeyCode::Down if alt => Cmd::MoveDown,
         KeyCode::PageUp if ctrl => Cmd::PrevTab,
@@ -144,7 +178,7 @@ fn key_cmd(k: &KeyEvent) -> Option<Cmd> {
             'f' => Cmd::Find,
             'r' => Cmd::Replace,
             'g' => Cmd::GotoLine,
-            'd' => Cmd::Duplicate,
+            'd' => Cmd::SelectNext,
             'p' => Cmd::Files,
             't' => Cmd::Search,
             'o' => Cmd::Split,
@@ -177,6 +211,13 @@ impl App {
 
         if self.overlay.is_some() {
             return self.overlay_key(k);
+        }
+        if self.start.is_some() && self.start_key(k) {
+            return;
+        }
+        // Only an edit keeps the extra cursors. Any other key goes back to one cursor.
+        if self.focus == Focus::Editor && !self.docs[self.active].buf.extra_selections().is_empty() && !edits_all_cursors(&k, command) {
+            self.doc().buf.collapse_cursors();
         }
         if let Some(cmd) = command {
             if !(cmd.is_editor() && self.focus == Focus::Sidebar) {
@@ -260,6 +301,11 @@ impl App {
             Cmd::DeleteWordLeft => self.doc().buf.delete_word_left(),
             Cmd::SelectAll => self.doc().buf.select_all(),
             Cmd::Duplicate => self.doc().buf.duplicate_lines(),
+            Cmd::SelectNext => {
+                if !self.doc().buf.select_next() {
+                    self.msg = "No more matches.".into();
+                }
+            }
             Cmd::MoveUp => self.doc().buf.move_lines_up(),
             Cmd::MoveDown => self.doc().buf.move_lines_down(),
             Cmd::Indent => {
@@ -282,6 +328,11 @@ impl App {
             Cmd::FocusSidebar => {
                 self.sidebar = true;
                 self.focus = if self.focus == Focus::Editor { Focus::Sidebar } else { Focus::Editor };
+            }
+            Cmd::SidebarWider | Cmd::SidebarNarrower => {
+                self.sidebar = true;
+                let width = if cmd == Cmd::SidebarWider { self.side_width + 4 } else { self.side_width.saturating_sub(4) };
+                self.side_width = super::draw::clamp_sidebar(width, self.body.width);
             }
             Cmd::Tutorial => self.open_tutorial(),
             Cmd::Definition => self.lsp_request(Req::Definition),
@@ -313,7 +364,7 @@ impl App {
                 }
             }
             Cmd::Theme => {
-                self.cfg.theme = self.cfg.theme.next();
+                self.cfg.theme = self.cfg.theme.next().tinted(self.terminal_bg);
                 self.msg = format!("Theme: {}. Set theme = \"{}\" in the config file to keep it.", self.cfg.theme.name, self.cfg.theme.name);
             }
             Cmd::PrevTab => self.select_tab((self.active + self.docs.len() - 1) % self.docs.len()),
@@ -334,6 +385,37 @@ impl App {
                 }
                 self.overlay = Some(Overlay::Search(sb));
             }
+            Cmd::Run => {
+                let file = self.docs[self.active].buf.path.clone();
+                let target = self.target.clone().or_else(|| icons::targets(file.as_deref(), &self.root).into_iter().next());
+                match target {
+                    Some(t) => self.run_request = Some((t.program, t.args)),
+                    None => self.msg = "Nothing to run here. Press Shift+F5 to see the targets.".into(),
+                }
+            }
+            Cmd::RunTarget => {
+                let file = self.docs[self.active].buf.path.clone();
+                let list = icons::targets(file.as_deref(), &self.root);
+                if list.is_empty() {
+                    self.msg = "No run targets in this project.".into();
+                } else {
+                    let items = list.iter().map(|t| (t.label.clone(), if self.target.as_ref() == Some(t) { "selected".to_string() } else { String::new() })).collect();
+                    self.overlay = Some(Overlay::Targets(Picker::new("Run target", items), list));
+                }
+            }
+            Cmd::Settings => match Config::path() {
+                Some(path) => {
+                    if !path.exists() {
+                        if let Some(dir) = path.parent() {
+                            let _ = std::fs::create_dir_all(dir);
+                        }
+                        let _ = std::fs::write(&path, "");
+                    }
+                    self.open_file(path);
+                }
+                None => self.msg = "Cannot find the settings folder.".into(),
+            },
+            Cmd::NewFile | Cmd::NewFolder => self.ask_new_entry(cmd == Cmd::NewFolder),
             Cmd::GotoLine => self.overlay = Some(Overlay::Goto(String::new())),
             Cmd::Palette => {
                 let mut items: Vec<(String, String)> = COMMANDS.iter().map(|&(_, name, key)| (name.to_string(), key.to_string())).collect();
@@ -347,19 +429,66 @@ impl App {
         }
     }
 
+    /// The mouse moved. Returns true if it is over something else now, so the screen needs a redraw.
+    pub(super) fn on_hover(&mut self, m: MouseEvent) -> bool {
+        let (x, y) = (m.column, m.row);
+        let region = |app: &App| -> u32 {
+            if app.overlay.is_some() {
+                return 0;
+            }
+            if app.start.is_some() {
+                return app.start_rows.iter().position(|(row, _)| *row == y).map_or(0, |i| 2000 + i as u32);
+            }
+            match y {
+                0 => app.top_hits.iter().position(|&(s, e, _)| x >= s && x < e).map_or(0, |i| 1 + i as u32),
+                1 => app.tab_hits.iter().position(|&(s, e)| x >= s && x < e).map_or(0, |i| 100 + i as u32),
+                _ if app.sidebar && app.side_area.contains((x, y).into()) => 1000 + (y - app.side_area.y) as u32,
+                _ => 0,
+            }
+        };
+        let before = region(self);
+        self.hover = (x, y);
+        let after = region(self);
+        if after >= 2000 && let Some(start) = &mut self.start {
+            let hit = self.start_rows[after as usize - 2000].1;
+            if let Some(n) = start.hits().iter().position(|h| *h == hit) {
+                start.sel = n;
+            }
+        }
+        before != after
+    }
+
     pub(super) fn on_mouse(&mut self, m: MouseEvent) {
         if self.overlay.is_some() {
             return;
         }
         let (x, y) = (m.column, m.row);
+        if self.start.is_some() {
+            if m.kind == MouseEventKind::Down(MouseButton::Left)
+                && let Some(i) = self.start_rows.iter().position(|(row, _)| *row == y)
+                && let Some(start) = &mut self.start
+            {
+                start.sel = start.hits().iter().position(|h| *h == self.start_rows[i].1).unwrap_or(0);
+                self.start_choose();
+            }
+            return;
+        }
         let armed = std::mem::take(&mut self.confirm);
         self.save_confirm = None;
         match m.kind {
             MouseEventKind::Down(MouseButton::Left) => {
-                if y == 0 {
+                let right = self.cfg.sidebar_right;
+                let border = if right { self.side_area.x.saturating_sub(1) } else { self.side_area.right() };
+                if self.sidebar && x == border && y >= self.body.y && y < self.body.bottom() {
+                    self.side_drag = true;
+                } else if y == 0 {
+                    if let Some(&(_, _, cmd)) = self.top_hits.iter().find(|&&(s, e, _)| x >= s && x < e) {
+                        self.run(cmd, armed);
+                    }
+                } else if y == 1 {
                     let hit = self.tab_hits.iter().position(|&(s, e)| x >= s && x < e);
                     if let Some(i) = hit {
-                        if x + 3 >= self.tab_hits[i].1 {
+                        if i == self.active && x + 4 >= self.tab_hits[i].1 {
                             self.close_tab(i, armed);
                         } else {
                             self.select_tab(i);
@@ -377,9 +506,14 @@ impl App {
                         self.focus_pane(i);
                     }
                     self.focus = Focus::Editor;
+                    self.doc().buf.collapse_cursors();
                     self.place_cursor(x, y, false);
                 }
             }
+            MouseEventKind::Drag(MouseButton::Left) if self.side_drag => {
+                self.side_width = super::draw::drag_width(self.body, self.cfg.sidebar_right, x);
+            }
+            MouseEventKind::Up(MouseButton::Left) => self.side_drag = false,
             MouseEventKind::Drag(MouseButton::Left) if self.focus == Focus::Editor => {
                 self.place_cursor(x, y, true);
             }

@@ -1,10 +1,20 @@
-use super::{App, Focus, git, width};
+use super::{App, Focus, git, icons, width};
 use super::keys::COMMANDS;
-use ratatui::{Frame, crossterm::event::{KeyCode, KeyEvent, KeyModifiers}, layout::Rect, style::{Modifier, Style}, text::{Line, Span}, widgets::{Block, Clear, Paragraph}};
+use ratatui::{Frame, crossterm::event::{KeyCode, KeyEvent, KeyModifiers}, layout::Rect, style::{Modifier, Style}, text::{Line, Span}, widgets::{Block, BorderType, Clear, Paragraph}};
 use std::{path::{Path, PathBuf}, sync::{Arc, atomic::{AtomicBool, Ordering}, mpsc::{Receiver, TryRecvError, channel}}};
 use zen_core::{fuzzy, search::Hit};
 use zen_lsp::CompletionItem;
 use unicode_width::UnicodeWidthStr;
+
+/// A popup frame: rounded, with a small title.
+fn popup_block<'a>(t: &super::config::Theme, title: impl Into<String>) -> Block<'a> {
+    let title = title.into();
+    let block = Block::bordered().border_type(BorderType::Rounded).border_style(Style::new().fg(t.gutter)).style(Style::new().bg(t.popup_bg));
+    if title.trim().is_empty() {
+        return block;
+    }
+    block.title(Span::styled(format!(" {} ", title.trim()), Style::new().fg(t.accent).add_modifier(Modifier::BOLD)))
+}
 
 /// A list that the user filters by typing. Used by the palette and the file finder.
 pub(super) struct Picker {
@@ -106,9 +116,11 @@ pub(super) struct Completions {
 
 pub(super) enum Overlay {
     Palette(Picker),
+    Targets(Picker, Vec<icons::RunTarget>),
     Files(Picker),
     Find(FindBar),
     Goto(String),
+    Name(super::create::NameBar),
     Search(SearchBar),
     Info(Vec<String>),
     Complete(Completions),
@@ -243,6 +255,17 @@ impl App {
                     self.overlay = Some(Overlay::Palette(p));
                 }
             }
+            Some(Overlay::Targets(mut p, list)) => {
+                if k.code == KeyCode::Enter {
+                    if let Some(i) = p.selected() {
+                        self.target = Some(list[i].clone());
+                        self.msg = format!("Run target: {}", list[i].label);
+                    }
+                } else {
+                    edit_picker(&mut p, &k);
+                    self.overlay = Some(Overlay::Targets(p, list));
+                }
+            }
             Some(Overlay::Files(mut p)) => {
                 if k.code == KeyCode::Enter {
                     if let Some(load) = &mut p.loading {
@@ -300,6 +323,18 @@ impl App {
                     self.follow_cursor();
                 }
                 _ => self.on_key(k), // any other key closes the list and does its own work
+            },
+            Some(Overlay::Name(mut bar)) => match k.code {
+                KeyCode::Enter => self.create_entry(bar),
+                KeyCode::Backspace => {
+                    bar.text.pop();
+                    self.overlay = Some(Overlay::Name(bar));
+                }
+                KeyCode::Char(c) if !ctrl && !alt => {
+                    bar.text.push(c);
+                    self.overlay = Some(Overlay::Name(bar));
+                }
+                _ => self.overlay = Some(Overlay::Name(bar)),
             },
             Some(Overlay::Goto(mut n)) => match k.code {
                 KeyCode::Enter => {
@@ -369,8 +404,13 @@ impl App {
     pub(super) fn paste(&mut self, text: &str) {
         self.save_confirm = None;
         let line = text.lines().next().unwrap_or("");
+        if let Some(start) = &mut self.start && self.overlay.is_none() {
+            start.query.push_str(line);
+            start.sel = 0;
+            return;
+        }
         match &mut self.overlay {
-            Some(Overlay::Palette(p) | Overlay::Files(p)) => {
+            Some(Overlay::Palette(p) | Overlay::Files(p) | Overlay::Targets(p, _)) => {
                 p.query.push_str(line);
                 p.refilter();
                 return;
@@ -386,6 +426,10 @@ impl App {
             }
             Some(Overlay::Search(sb)) => {
                 sb.query.push_str(line);
+                return;
+            }
+            Some(Overlay::Name(bar)) => {
+                bar.text.push_str(line);
                 return;
             }
             Some(Overlay::Info(_) | Overlay::Complete(_) | Overlay::Recovery) => return,
@@ -407,20 +451,20 @@ impl App {
                 let area = f.area();
                 let w = area.width.min(72);
                 let rect = Rect::new(area.x + (area.width - w) / 2, area.y, w, area.height.min(5));
-                let block = Block::bordered().title(" Recover unsaved text ").border_style(Style::new().fg(t.accent)).style(Style::new().bg(t.popup_bg));
+                let block = popup_block(t, " Recover unsaved text ");
                 let name = self.recoveries.front().and_then(|entry| entry.path.as_deref())
                     .map_or_else(|| "untitled".into(), |path| path.display().to_string());
                 f.render_widget(Clear, rect);
                 let lines = vec![Line::raw(name), Line::raw("Enter: recover  Delete: discard  Esc: keep for later")];
                 f.render_widget(Paragraph::new(lines).block(block), rect);
             }
-            Some(Overlay::Palette(p) | Overlay::Files(p)) => {
+            Some(Overlay::Palette(p) | Overlay::Files(p) | Overlay::Targets(p, _)) => {
                 let area = f.area();
                 let w = area.width.min(90);
                 let h = area.height.saturating_sub(4).clamp(3, 18);
                 let rect = Rect::new(area.x + (area.width - w) / 2, area.y + 1, w, h.min(area.height));
                 f.render_widget(Clear, rect);
-                let block = Block::bordered().title(format!(" {} ", p.title)).border_style(Style::new().fg(t.accent)).style(Style::new().bg(t.popup_bg));
+                let block = popup_block(t, format!(" {} ", p.title));
                 let inner = block.inner(rect);
                 f.render_widget(block, rect);
                 if inner.height == 0 {
@@ -479,7 +523,7 @@ impl App {
                 let h = area.height.saturating_sub(4).clamp(4, 24);
                 let rect = Rect::new(area.x + (area.width - w) / 2, area.y + 1, w, h.min(area.height));
                 f.render_widget(Clear, rect);
-                let block = Block::bordered().title(" Search in project ").border_style(Style::new().fg(t.accent)).style(Style::new().bg(t.popup_bg));
+                let block = popup_block(t, " Search in project ");
                 let inner = block.inner(rect);
                 f.render_widget(block, rect);
                 if inner.height < 2 {
@@ -514,7 +558,7 @@ impl App {
                 let h = (lines.len() as u16 + 2).min(area.height.saturating_sub(2)).max(3);
                 let rect = Rect::new(area.x + (area.width.saturating_sub(w)) / 2, (area.y + area.height).saturating_sub(h + 1), w, h);
                 f.render_widget(Clear, rect);
-                let block = Block::bordered().title(" Info (Esc closes) ").border_style(Style::new().fg(t.accent)).style(Style::new().bg(t.popup_bg));
+                let block = popup_block(t, " Info (Esc closes) ");
                 let inner = block.inner(rect);
                 f.render_widget(block, rect);
                 let text: Vec<Line> = lines.iter().take(inner.height as usize).map(|l| Line::raw(width::crop(l, inner.width as usize))).collect();
@@ -533,7 +577,7 @@ impl App {
                 let y = if y + h > area.y + area.height { y.saturating_sub(h + 1) } else { y };
                 let rect = Rect::new(x, y, w, h);
                 f.render_widget(Clear, rect);
-                let block = Block::bordered().border_style(Style::new().fg(t.accent)).style(Style::new().bg(t.popup_bg));
+                let block = popup_block(t, String::new());
                 let inner = block.inner(rect);
                 f.render_widget(block, rect);
                 let lines: Vec<Line> = c
@@ -551,6 +595,15 @@ impl App {
                     })
                     .collect();
                 f.render_widget(Paragraph::new(lines), inner);
+            }
+            Some(Overlay::Name(nb)) => {
+                let rect = Rect::new(edit.x, (edit.y + edit.height).saturating_sub(1), edit.width, 1.min(edit.height));
+                f.render_widget(Clear, rect);
+                let what = if nb.folder { "New folder" } else { "New file" };
+                let place = nb.dir.strip_prefix(&self.root).ok().filter(|p| !p.as_os_str().is_empty()).map_or(String::new(), |p| format!(" in {}", p.display()));
+                let prefix = format!(" {what}{place}: ");
+                f.render_widget(Paragraph::new(Line::from(vec![Span::styled(prefix.clone(), dim), Span::raw(nb.text.as_str())])).style(bar), rect);
+                f.set_cursor_position((cursor_x(rect, prefix.width(), &nb.text), rect.y));
             }
             Some(Overlay::Goto(n)) => {
                 let rect = Rect::new(edit.x, (edit.y + edit.height).saturating_sub(1), edit.width, 1.min(edit.height));

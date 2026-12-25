@@ -13,6 +13,7 @@ ratatui.workspace = true
 zen-syntax.workspace = true
 zen-lsp.workspace = true
 zen-plugin.workspace = true
+libc = "0.2"
 similar = "2.7"
 tempfile = "3"
 unicode-segmentation = "1"

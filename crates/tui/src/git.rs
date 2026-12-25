@@ -27,6 +27,7 @@ pub enum Request {
 
 pub enum Reply {
     Status(HashMap<PathBuf, char>),
+    Branch(String),
     Marks { doc: u64, version: u64, marks: Vec<(usize, Mark)> },
     Files(u64, Vec<String>),
 }
@@ -44,7 +45,12 @@ impl Worker {
         thread::spawn(move || {
             while let Ok(req) = jobs.recv() {
                 let reply = match req {
-                    Request::Status => Reply::Status(status()),
+                    Request::Status => {
+                        if done.send(Reply::Status(status())).is_err() || done.send(Reply::Branch(branch())).is_err() {
+                            return;
+                        }
+                        continue;
+                    }
                     Request::Marks { doc, version, path, text } => Reply::Marks { doc, version, marks: file_marks(&path, &text) },
                     Request::Files(id) => Reply::Files(id, list_project_files()),
                 };
@@ -63,6 +69,11 @@ impl Worker {
     pub fn replies(&self) -> impl Iterator<Item = Reply> + '_ {
         self.rx.try_iter()
     }
+}
+
+/// The name of the current branch. Empty outside a Git project.
+fn branch() -> String {
+    git(Path::new("."), &["rev-parse", "--abbrev-ref", "HEAD"]).map(|s| s.trim().to_string()).unwrap_or_default()
 }
 
 fn diff_marks(old: &str, new: &str, last_line: usize) -> Vec<(usize, Mark)> {

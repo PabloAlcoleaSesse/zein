@@ -2051,6 +2051,7 @@ dependencies = [
 name = "zen-tui"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "ratatui",
  "similar",
  "tempfile",
