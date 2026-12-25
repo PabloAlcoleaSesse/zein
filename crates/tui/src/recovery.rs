@@ -61,7 +61,14 @@ impl Store {
                 builder.permissions(fs::Permissions::from_mode(0o700));
             }
             let dir = builder.tempdir_in(base)?;
-            let lock = File::options().read(true).write(true).create_new(true).open(dir.path().join("lock"))?;
+            let mut options = File::options();
+            options.read(true).write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            let lock = options.open(dir.path().join("lock"))?;
             lock.lock()?;
             self.leases.push(lock);
             self.run = Some(dir.keep());
@@ -130,4 +137,66 @@ fn open(snapshot: &Path) -> io::Result<(Option<PathBuf>, BufReader<File>)> {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid recovery path"));
     }
     Ok((Some(path), reader))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn store(dir: &Path) -> Store {
+        Store { base: Some(dir.join("base")), run: None, leases: vec![] }
+    }
+
+    fn text() -> Text {
+        Text::from_str("unsaved text")
+    }
+
+    #[test]
+    fn remove_deletes_the_copy_of_a_saved_tab() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut store = store(tmp.path());
+        store.save(7, None, None, &text()).unwrap();
+        let snapshot = store.run.clone().unwrap().join("7");
+        assert!(snapshot.exists());
+        store.remove(7, None);
+        assert!(!snapshot.exists());
+    }
+
+    #[test]
+    fn remove_deletes_the_copy_found_after_a_crash() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut store = store(tmp.path());
+        store.save(1, None, None, &text()).unwrap();
+        let source = store.run.clone().unwrap().join("1");
+        store.remove(9, Some(source.clone()));
+        assert!(!source.exists());
+    }
+
+    #[test]
+    fn finish_deletes_all_copies_and_the_run_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut store = store(tmp.path());
+        store.save(1, None, None, &text()).unwrap();
+        store.save(2, None, None, &text()).unwrap();
+        let run = store.run.clone().unwrap();
+        let old = tmp.path().join("old");
+        fs::write(&old, "x").unwrap();
+        store.finish(vec![old.clone()]);
+        assert!(!run.exists());
+        assert!(!old.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_owner_can_read_the_copies() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let mut store = store(tmp.path());
+        store.save(1, None, None, &text()).unwrap();
+        let run = store.run.clone().unwrap();
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&run), 0o700);
+        assert_eq!(mode(&run.join("1")), 0o600);
+        assert_eq!(mode(&run.join("lock")), 0o600);
+    }
 }
