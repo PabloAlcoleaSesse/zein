@@ -3,7 +3,6 @@ name: Release
 # Push a tag like v0.1.0 to build the archives and attach them to a GitHub release.
 on:
   push:
-    branches: ["release-check/**"]
     tags: ["v*"]
   workflow_dispatch:
 
