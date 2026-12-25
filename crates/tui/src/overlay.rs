@@ -1,0 +1,514 @@
+use super::{App, Focus, git};
+use super::keys::COMMANDS;
+use ratatui::{Frame, crossterm::event::{KeyCode, KeyEvent, KeyModifiers}, layout::Rect, style::{Modifier, Style}, text::{Line, Span}, widgets::{Block, Clear, Paragraph}};
+use std::{path::{Path, PathBuf}, sync::{Arc, atomic::{AtomicBool, Ordering}, mpsc::{Receiver, TryRecvError, channel}}};
+use zen_core::{fuzzy, search::Hit};
+use zen_lsp::CompletionItem;
+
+/// A list that the user filters by typing. Used by the palette and the file finder.
+pub(super) struct Picker {
+    title: &'static str,
+    query: String,
+    items: Vec<(String, String)>, // label, text at the right side
+    hits: Vec<usize>,             // indexes of `items`, best first
+    sel: usize,                   // position in `hits`
+    loading: Option<FileLoad>,
+}
+
+struct FileLoad {
+    id: u64,
+    accept: bool,
+}
+
+impl Picker {
+    pub(super) fn new(title: &'static str, items: Vec<(String, String)>) -> Self {
+        let mut p = Self { title, query: String::new(), items, hits: vec![], sel: 0, loading: None };
+        p.refilter();
+        p
+    }
+
+    fn refilter(&mut self) {
+        let mut v: Vec<(i64, usize)> = (self.items.iter().enumerate())
+            .filter_map(|(i, (label, _))| fuzzy::score(&self.query, label).map(|s| (s, i)))
+            .collect();
+        v.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        self.hits = v.into_iter().map(|(_, i)| i).collect();
+        self.sel = 0;
+    }
+
+    fn selected(&self) -> Option<usize> {
+        self.hits.get(self.sel).copied()
+    }
+}
+
+pub(super) struct FindBar {
+    query: String,
+    with: String,
+    replace: bool, // show the replace field
+    field: usize,  // 0 = query, 1 = replacement
+    found: bool,
+}
+
+/// Search in all files of the project. The search runs on its own thread.
+pub(super) struct SearchBar {
+    pub(super) query: String,
+    pub(super) ran: String, // the query of the last search
+    pub(super) hits: Vec<Hit>,
+    pub(super) sel: usize,
+    pub(super) rx: Option<Receiver<Hit>>,
+    pub(super) cancel: Arc<AtomicBool>,
+}
+
+impl SearchBar {
+    pub(super) fn running(&self) -> bool {
+        self.rx.is_some()
+    }
+
+    /// Start a search for `query`. A search that still runs stops.
+    pub(super) fn start(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+        self.cancel = Arc::new(AtomicBool::new(false));
+        self.ran = self.query.clone();
+        self.hits.clear();
+        self.sel = 0;
+        let (tx, rx) = channel();
+        self.rx = Some(rx);
+        let (query, cancel) = (self.query.clone(), self.cancel.clone());
+        std::thread::spawn(move || {
+            let files = git::list_project_files();
+            zen_core::search::search(Path::new("."), &files, &query, 500, &cancel, |h| {
+                let _ = tx.send(h);
+            });
+        });
+    }
+
+    /// Take the hits that came in. The search is done when the thread ends.
+    pub(super) fn poll(&mut self) {
+        let Some(rx) = &self.rx else { return };
+        loop {
+            match rx.try_recv() {
+                Ok(h) => self.hits.push(h),
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => break,
+            }
+        }
+        self.rx = None;
+    }
+}
+
+pub(super) struct Completions {
+    pub(super) items: Vec<CompletionItem>,
+    pub(super) sel: usize,
+    pub(super) prefix: usize, // chars before the cursor that the choice replaces
+}
+
+pub(super) enum Overlay {
+    Palette(Picker),
+    Files(Picker),
+    Find(FindBar),
+    Goto(String),
+    Search(SearchBar),
+    Info(Vec<String>),
+    Complete(Completions),
+}
+
+impl App {
+    pub(super) fn open_picker(&mut self) {
+        self.file_picker_id += 1;
+        let mut picker = Picker::new("Go to file", vec![]);
+        picker.loading = Some(FileLoad { id: self.file_picker_id, accept: false });
+        self.git_pending += 1;
+        self.git.request(git::Request::Files(self.file_picker_id));
+        self.overlay = Some(Overlay::Files(picker));
+    }
+
+    pub(super) fn picker_files(&mut self, id: u64, files: Vec<String>) {
+        if let Some(Overlay::Files(p)) = &mut self.overlay
+            && let Some(load) = &p.loading && load.id == id {
+            let accept = load.accept;
+            p.loading = None;
+            p.items = files.into_iter().map(|f| (f, String::new())).collect();
+            p.refilter();
+            if accept {
+                self.overlay_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+            }
+        }
+    }
+
+    pub(super) fn open_find(&mut self, replace: bool) {
+        let b = &self.docs[self.active].buf;
+        self.find_from = b.selection().map_or(b.cursor(), |s| s.0);
+        let query = b.selected_text().unwrap_or_else(|| self.last_query.clone());
+        self.overlay = Some(Overlay::Find(FindBar { query, with: String::new(), replace, field: 0, found: true }));
+        self.find_jump(self.find_from, true);
+    }
+
+    /// Select the next match of the query, starting at `from`.
+    fn find_jump(&mut self, from: usize, forward: bool) {
+        let Some(Overlay::Find(fb)) = &mut self.overlay else { return };
+        let b = &mut self.docs[self.active].buf;
+        let hit = b.find(&fb.query, from, forward);
+        if let Some((s, e)) = hit {
+            b.select(s, e);
+        }
+        fb.found = hit.is_some() || fb.query.is_empty();
+        self.follow_cursor();
+    }
+
+    fn find_step(&mut self, forward: bool) {
+        let b = &self.docs[self.active].buf;
+        let from = match b.selection() {
+            Some((s, e)) => if forward { e } else { s },
+            None => b.cursor(),
+        };
+        self.find_jump(from, forward);
+    }
+
+    pub(super) fn overlay_key(&mut self, k: KeyEvent) {
+        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = k.modifiers.contains(KeyModifiers::ALT);
+        if ctrl && k.code == KeyCode::Char('v') && matches!(self.overlay, Some(Overlay::Find(_))) {
+            return self.paste(&self.clip.clone());
+        }
+        if k.code == KeyCode::Esc {
+            match &self.overlay {
+                Some(Overlay::Find(fb)) => self.last_query = fb.query.clone(),
+                Some(Overlay::Search(sb)) => sb.cancel.store(true, Ordering::Relaxed),
+                _ => {}
+            }
+            self.overlay = None;
+            return;
+        }
+        match self.overlay.take() {
+            Some(Overlay::Palette(mut p)) => {
+                if k.code == KeyCode::Enter {
+                    match p.selected() {
+                        Some(i) if i < COMMANDS.len() => self.run(COMMANDS[i].0, false),
+                        Some(i) => self.run_plugin(&p.items[i].0),
+                        None => {}
+                    }
+                } else {
+                    edit_picker(&mut p, &k);
+                    self.overlay = Some(Overlay::Palette(p));
+                }
+            }
+            Some(Overlay::Files(mut p)) => {
+                if k.code == KeyCode::Enter {
+                    if let Some(load) = &mut p.loading {
+                        load.accept = true;
+                        self.overlay = Some(Overlay::Files(p));
+                    } else if let Some(i) = p.selected() {
+                        self.open_file(PathBuf::from(&p.items[i].0));
+                    }
+                } else {
+                    edit_picker(&mut p, &k);
+                    self.overlay = Some(Overlay::Files(p));
+                }
+            }
+            Some(Overlay::Search(mut sb)) => {
+                match k.code {
+                    KeyCode::Enter if sb.query != sb.ran => sb.start(),
+                    KeyCode::Enter => {
+                        if let Some(h) = sb.hits.get(sb.sel) {
+                            sb.cancel.store(true, Ordering::Relaxed);
+                            let (path, line, col, len) = (PathBuf::from(&h.path), h.line, h.col, sb.ran.chars().count());
+                            self.open_file(path);
+                            let b = &mut self.doc().buf;
+                            b.set_cursor_at(line, col, false);
+                            let at = b.cursor();
+                            b.select(at, at + len);
+                            self.follow_cursor();
+                            return;
+                        }
+                    }
+                    KeyCode::Up => sb.sel = sb.sel.saturating_sub(1),
+                    KeyCode::Down => sb.sel = (sb.sel + 1).min(sb.hits.len().saturating_sub(1)),
+                    KeyCode::Backspace => {
+                        sb.query.pop();
+                    }
+                    KeyCode::Char(c) if !ctrl && !alt => sb.query.push(c),
+                    _ => {}
+                }
+                self.overlay = Some(Overlay::Search(sb));
+            }
+            Some(Overlay::Info(_)) => {}
+            Some(Overlay::Complete(mut c)) => match k.code {
+                KeyCode::Up => {
+                    c.sel = c.sel.saturating_sub(1);
+                    self.overlay = Some(Overlay::Complete(c));
+                }
+                KeyCode::Down => {
+                    c.sel = (c.sel + 1).min(c.items.len() - 1);
+                    self.overlay = Some(Overlay::Complete(c));
+                }
+                KeyCode::Enter | KeyCode::Tab => {
+                    let b = &mut self.doc().buf;
+                    let at = b.cursor();
+                    b.select(at - c.prefix.min(at), at);
+                    b.paste(&c.items[c.sel].insert);
+                    self.follow_cursor();
+                }
+                _ => self.on_key(k), // any other key closes the list and does its own work
+            },
+            Some(Overlay::Goto(mut n)) => match k.code {
+                KeyCode::Enter => {
+                    let line = n.parse::<usize>().unwrap_or(1).max(1) - 1;
+                    self.doc().buf.set_cursor_at(line, 0, false);
+                    self.follow_cursor();
+                }
+                KeyCode::Backspace => {
+                    n.pop();
+                    self.overlay = Some(Overlay::Goto(n));
+                }
+                KeyCode::Char(c) if c.is_ascii_digit() && n.len() < 9 => {
+                    n.push(c);
+                    self.overlay = Some(Overlay::Goto(n));
+                }
+                _ => self.overlay = Some(Overlay::Goto(n)),
+            },
+            Some(Overlay::Find(mut fb)) => {
+                let text = if fb.field == 0 { &mut fb.query } else { &mut fb.with };
+                let mut changed = false;
+                let mut action = None; // Some(true) = next, Some(false) = previous
+                match k.code {
+                    KeyCode::Char(c) if !ctrl && !alt => {
+                        text.push(c);
+                        changed = fb.field == 0;
+                    }
+                    KeyCode::Backspace => {
+                        text.pop();
+                        changed = fb.field == 0;
+                    }
+                    KeyCode::Tab if fb.replace => fb.field = 1 - fb.field,
+                    KeyCode::Up => action = Some(false),
+                    KeyCode::Down => action = Some(true),
+                    KeyCode::Enter if alt && fb.replace => {
+                        let n = self.docs[self.active].buf.replace_all(&fb.query, &fb.with);
+                        self.msg = format!("Replaced {n}.");
+                        self.last_query = fb.query;
+                        self.follow_cursor();
+                        return;
+                    }
+                    KeyCode::Enter if fb.field == 1 => {
+                        self.docs[self.active].buf.replace_match(&fb.query, &fb.with);
+                        action = Some(true);
+                    }
+                    KeyCode::Enter => action = Some(true),
+                    _ => {}
+                }
+                self.overlay = Some(Overlay::Find(fb));
+                if changed {
+                    self.find_jump(self.find_from, true);
+                } else if let Some(forward) = action {
+                    self.find_step(forward);
+                }
+            }
+            None => {}
+        }
+    }
+
+    pub(super) fn paste(&mut self, text: &str) {
+        let line = text.lines().next().unwrap_or("");
+        match &mut self.overlay {
+            Some(Overlay::Palette(p) | Overlay::Files(p)) => {
+                p.query.push_str(line);
+                p.refilter();
+                return;
+            }
+            Some(Overlay::Find(fb)) => {
+                if fb.field == 0 {
+                    fb.query.push_str(text);
+                    self.find_jump(self.find_from, true);
+                } else {
+                    fb.with.push_str(text);
+                }
+                return;
+            }
+            Some(Overlay::Search(sb)) => {
+                sb.query.push_str(line);
+                return;
+            }
+            Some(Overlay::Info(_) | Overlay::Complete(_)) => return,
+            Some(Overlay::Goto(_)) => return,
+            None => {}
+        }
+        if self.focus == Focus::Editor && !text.is_empty() {
+            self.doc().buf.paste(&text.replace("\r\n", "\n").replace('\r', "\n"));
+            self.follow_cursor();
+        }
+    }
+
+    pub(super) fn draw_overlay(&self, f: &mut Frame, edit: Rect) {
+        let t = &self.cfg.theme;
+        let bar = Style::new().bg(t.bar_bg);
+        let dim = Style::new().fg(t.gutter);
+        match &self.overlay {
+            Some(Overlay::Palette(p) | Overlay::Files(p)) => {
+                let area = f.area();
+                let w = area.width.min(90);
+                let h = area.height.saturating_sub(4).clamp(3, 18);
+                let rect = Rect::new(area.x + (area.width - w) / 2, area.y + 1, w, h.min(area.height));
+                f.render_widget(Clear, rect);
+                let block = Block::bordered().title(format!(" {} ", p.title)).border_style(Style::new().fg(t.accent)).style(Style::new().bg(t.popup_bg));
+                let inner = block.inner(rect);
+                f.render_widget(block, rect);
+                if inner.height == 0 {
+                    return;
+                }
+                let shown = (inner.height as usize).saturating_sub(1);
+                let off = p.sel.saturating_sub(shown.saturating_sub(1));
+                let mut lines = vec![Line::from(vec![Span::styled("> ", dim), Span::raw(p.query.as_str())])];
+                if p.loading.is_some() {
+                    lines.push(Line::styled("Loading files...", dim));
+                } else if p.hits.is_empty() {
+                    lines.push(Line::styled("No match", dim));
+                }
+                for (row, &i) in p.hits.iter().enumerate().skip(off).take(shown) {
+                    let (label, right) = &p.items[i];
+                    let room = (inner.width as usize).saturating_sub(right.chars().count() + 2);
+                    let mut name: String = label.chars().take(room).collect();
+                    let pad = (inner.width as usize).saturating_sub(name.chars().count() + right.chars().count() + 1);
+                    name.push_str(&" ".repeat(pad));
+                    let style = if row == p.sel { Style::new().add_modifier(Modifier::REVERSED) } else { Style::new() };
+                    lines.push(Line::styled(format!(" {name}{right}"), style));
+                }
+                f.render_widget(Paragraph::new(lines), inner);
+                f.set_cursor_position((inner.x + 2 + p.query.chars().count() as u16, inner.y));
+            }
+            Some(Overlay::Find(fb)) => {
+                let rows = if fb.replace { 2 } else { 1 };
+                let rect = Rect::new(edit.x, (edit.y + edit.height).saturating_sub(rows), edit.width, rows.min(edit.height));
+                f.render_widget(Clear, rect);
+                let hint = if !fb.found {
+                    "No match"
+                } else if fb.replace {
+                    "Enter: next or replace  Tab: field  Alt+Enter: replace all  Esc: close"
+                } else {
+                    "Enter or Down: next  Up: previous  Esc: close"
+                };
+                let query = fb.query.replace('\r', "␍").replace('\n', "↵");
+                let with = fb.with.replace('\r', "␍").replace('\n', "↵");
+                let mut lines = vec![Line::from(vec![
+                    Span::styled(" Find: ", dim),
+                    Span::raw(query.as_str()),
+                    Span::styled(format!("   {hint}"), if fb.found { dim } else { Style::new().fg(t.error) }),
+                ])];
+                if fb.replace {
+                    lines.push(Line::from(vec![Span::styled(" With: ", dim), Span::raw(with.as_str())]));
+                }
+                f.render_widget(Paragraph::new(lines).style(bar), rect);
+                let (row, text) = if fb.field == 0 { (0, &query) } else { (1, &with) };
+                let col = (7 + text.chars().count()).min(rect.width.saturating_sub(1) as usize) as u16;
+                f.set_cursor_position((rect.x + col, rect.y + row));
+            }
+            Some(Overlay::Search(sb)) => {
+                let area = f.area();
+                let w = area.width.min(110);
+                let h = area.height.saturating_sub(4).clamp(4, 24);
+                let rect = Rect::new(area.x + (area.width - w) / 2, area.y + 1, w, h.min(area.height));
+                f.render_widget(Clear, rect);
+                let block = Block::bordered().title(" Search in project ").border_style(Style::new().fg(t.accent)).style(Style::new().bg(t.popup_bg));
+                let inner = block.inner(rect);
+                f.render_widget(block, rect);
+                if inner.height < 2 {
+                    return;
+                }
+                let info = if sb.running() {
+                    format!("searching... {} found", sb.hits.len())
+                } else if sb.query != sb.ran {
+                    "press Enter to search".to_string()
+                } else if sb.hits.is_empty() {
+                    "no match".to_string()
+                } else {
+                    format!("{} found. Enter opens the match", sb.hits.len())
+                };
+                let mut lines = vec![
+                    Line::from(vec![Span::styled("> ", dim), Span::raw(sb.query.as_str())]),
+                    Line::styled(info, dim),
+                ];
+                let shown = (inner.height as usize).saturating_sub(2);
+                let off = sb.sel.saturating_sub(shown.saturating_sub(1));
+                for (row, h) in sb.hits.iter().enumerate().skip(off).take(shown) {
+                    let style = if row == sb.sel { Style::new().add_modifier(Modifier::REVERSED) } else { Style::new() };
+                    let text: String = format!(" {}:{}  {}", h.path, h.line + 1, h.text).chars().take(inner.width as usize).collect();
+                    lines.push(Line::styled(text, style));
+                }
+                f.render_widget(Paragraph::new(lines), inner);
+                f.set_cursor_position((inner.x + 2 + sb.query.chars().count() as u16, inner.y));
+            }
+            Some(Overlay::Info(lines)) => {
+                let area = f.area();
+                let w = area.width.saturating_sub(4).clamp(10, 100);
+                let h = (lines.len() as u16 + 2).min(area.height.saturating_sub(2)).max(3);
+                let rect = Rect::new(area.x + (area.width.saturating_sub(w)) / 2, (area.y + area.height).saturating_sub(h + 1), w, h);
+                f.render_widget(Clear, rect);
+                let block = Block::bordered().title(" Info (Esc closes) ").border_style(Style::new().fg(t.accent)).style(Style::new().bg(t.popup_bg));
+                let inner = block.inner(rect);
+                f.render_widget(block, rect);
+                let text: Vec<Line> = lines.iter().take(inner.height as usize).map(|l| Line::raw(l.chars().take(inner.width as usize).collect::<String>())).collect();
+                f.render_widget(Paragraph::new(text), inner);
+            }
+            Some(Overlay::Complete(c)) => {
+                let d = &self.docs[self.active];
+                let (l, col) = d.buf.line_col();
+                let x = self.edit_area.x + self.gutter + col.saturating_sub(d.sx) as u16;
+                let y = self.edit_area.y + l.saturating_sub(d.sy) as u16 + 1;
+                let area = f.area();
+                let w = (c.items.iter().map(|i| i.label.chars().count() + i.detail.chars().count() + 3).max().unwrap_or(10) as u16 + 2).clamp(14, 60).min(area.width);
+                let h = (c.items.len() as u16 + 2).min(area.height);
+                let x = x.min((area.x + area.width).saturating_sub(w));
+                let y = if y + h > area.y + area.height { y.saturating_sub(h + 1) } else { y };
+                let rect = Rect::new(x, y, w, h);
+                f.render_widget(Clear, rect);
+                let block = Block::bordered().border_style(Style::new().fg(t.accent)).style(Style::new().bg(t.popup_bg));
+                let inner = block.inner(rect);
+                f.render_widget(block, rect);
+                let lines: Vec<Line> = c
+                    .items
+                    .iter()
+                    .enumerate()
+                    .take(inner.height as usize)
+                    .map(|(i, it)| {
+                        let room = (inner.width as usize).saturating_sub(it.label.chars().count() + 2);
+                        let detail: String = it.detail.chars().take(room).collect();
+                        let pad = (inner.width as usize).saturating_sub(it.label.chars().count() + detail.chars().count() + 1);
+                        let style = if i == c.sel { Style::new().add_modifier(Modifier::REVERSED) } else { Style::new() };
+                        Line::styled(format!(" {}{}{}", it.label, " ".repeat(pad), detail), style)
+                    })
+                    .collect();
+                f.render_widget(Paragraph::new(lines), inner);
+            }
+            Some(Overlay::Goto(n)) => {
+                let rect = Rect::new(edit.x, (edit.y + edit.height).saturating_sub(1), edit.width, 1.min(edit.height));
+                f.render_widget(Clear, rect);
+                let total = self.docs[self.active].buf.line_count();
+                let line = Line::from(vec![
+                    Span::styled(format!(" Go to line (1-{total}): "), dim),
+                    Span::raw(n.as_str()),
+                ]);
+                f.render_widget(Paragraph::new(line).style(bar), rect);
+                let x = rect.x + format!(" Go to line (1-{total}): ").chars().count() as u16 + n.len() as u16;
+                f.set_cursor_position((x, rect.y));
+            }
+            None => {}
+        }
+    }
+}
+
+/// Handle a key that moves or edits the query of a picker.
+fn edit_picker(p: &mut Picker, k: &KeyEvent) {
+    let plain = !k.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+    match k.code {
+        KeyCode::Up => p.sel = p.sel.saturating_sub(1),
+        KeyCode::Down => p.sel = (p.sel + 1).min(p.hits.len().saturating_sub(1)),
+        KeyCode::Backspace => {
+            p.query.pop();
+            p.refilter();
+        }
+        KeyCode::Char(c) if plain => {
+            p.query.push(c);
+            p.refilter();
+        }
+        _ => {}
+    }
+}

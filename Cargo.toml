@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/tui", "crates/plugin", "crates/lsp"]
+members = ["crates/core", "crates/tui", "crates/plugin", "crates/lsp", "crates/syntax"]
 
 [workspace.package]
 version = "0.1.0"
@@ -9,7 +9,14 @@ edition = "2024"
 [workspace.dependencies]
 ropey = "1.6"
 ratatui = "0.30"
+tree-sitter = "0.27"
+tree-sitter-highlight = "0.27"
 zen-core = { path = "crates/core" }
+zen-lsp = { path = "crates/lsp" }
+zen-plugin = { path = "crates/plugin" }
+zen-syntax = { path = "crates/syntax" }
 
 [profile.release]
 lto = "thin"
+strip = true
+codegen-units = 1

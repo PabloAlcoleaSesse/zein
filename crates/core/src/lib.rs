@@ -1,6 +1,10 @@
 //! Text engine: a rope-backed buffer with a cursor and an optional selection.
 //! Positions are char indices. Lines and columns count chars.
 
+pub mod fuzzy;
+pub mod search;
+
+pub use ropey::Rope as Text;
 use ropey::Rope;
 use std::{
     fs::{self, File},
@@ -8,16 +12,95 @@ use std::{
     path::{Path, PathBuf},
 };
 
+struct Splice {
+    at: usize,
+    removed: String,
+    inserted: String,
+}
+
+enum EditText {
+    Single(Splice),
+    Multiple {
+        matches: Vec<(usize, String)>,
+        inserted: String,
+    },
+}
+
+#[derive(Clone, Copy, Default)]
+struct CursorState {
+    pos: usize,
+    anchor: Option<usize>,
+    goal_col: usize,
+}
+
+struct Edit {
+    text: EditText,
+    cursor_before: usize,
+    anchor_before: Option<usize>,
+    cursor_after: usize,
+}
+
+pub struct TextChange {
+    /// The line and UTF-16 column of each end of the range in the old text.
+    pub start: (usize, usize),
+    pub end: (usize, usize),
+    pub text: String,
+}
+
+struct TrackedText {
+    before: Text,
+    // The start, old end and new end, in chars.
+    range: Option<(usize, usize, usize)>,
+}
+
+/// The closing bracket of an opening one.
+fn closing(c: char) -> Option<char> {
+    match c {
+        '(' => Some(')'),
+        '[' => Some(']'),
+        '{' => Some('}'),
+        _ => None,
+    }
+}
+
+#[derive(PartialEq)]
+enum Class {
+    Space,
+    Word,
+    Other,
+}
+
+fn class(c: char) -> Class {
+    if c.is_whitespace() {
+        Class::Space
+    } else if c.is_alphanumeric() || c == '_' {
+        Class::Word
+    } else {
+        Class::Other
+    }
+}
+
 pub struct Buffer {
     rope: Rope,
     pub path: Option<PathBuf>,
     cursor: usize,
     anchor: Option<usize>,
     goal_col: usize,
-    dirty: bool,
+    cursor_id: Option<usize>,
+    other_cursors: Vec<(usize, CursorState)>,
+    undo: Vec<Edit>,
+    redo: Vec<Edit>,
+    /// Length of `undo` at the last save or load. `None` if that state is lost.
+    saved_at: Option<usize>,
+    /// True while the next edit can merge into the last undo step.
+    group_open: bool,
+    /// Changes with every change of the text, undo and redo included.
+    version: u64,
+    tracked: Option<TrackedText>,
 }
 
 impl Buffer {
+    #[allow(clippy::should_implement_trait)] // it cannot fail, so `FromStr` does not fit
     pub fn from_str(s: &str) -> Self {
         Self {
             rope: Rope::from_str(s),
@@ -25,7 +108,14 @@ impl Buffer {
             cursor: 0,
             anchor: None,
             goal_col: 0,
-            dirty: false,
+            cursor_id: Some(0),
+            other_cursors: Vec::new(),
+            undo: Vec::new(),
+            redo: Vec::new(),
+            saved_at: Some(0),
+            group_open: false,
+            version: 0,
+            tracked: None,
         }
     }
 
@@ -44,23 +134,69 @@ impl Buffer {
     }
 
     pub fn save(&mut self) -> io::Result<()> {
-        let path = self
-            .path
-            .as_ref()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "buffer has no file name"))?;
+        let path = self.path.as_ref().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "buffer has no file name")
+        })?;
         if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
             fs::create_dir_all(dir)?;
         }
         self.rope.write_to(BufWriter::new(File::create(path)?))?;
-        self.dirty = false;
+        self.saved_at = Some(self.undo.len());
+        self.group_open = false;
         Ok(())
     }
 
+    pub fn version(&self) -> u64 {
+        self.version
+    }
     pub fn text(&self) -> String {
         self.rope.to_string()
     }
+    pub fn snapshot(&self) -> Text {
+        self.rope.clone()
+    }
+
+    pub fn track_text_changes(&mut self) {
+        self.tracked = Some(TrackedText {
+            before: self.snapshot(),
+            range: None,
+        });
+    }
+
+    pub fn take_text_change(&mut self) -> Option<TextChange> {
+        let track = self.tracked.as_mut()?;
+        let (mut start, mut old_end, mut new_end) = track.range.take()?;
+        let old = &track.before;
+        // An LSP range cannot end between CR and LF. Include the other half of the pair.
+        let splits_crlf = |at: usize| {
+            at > 0 && old.get_char(at - 1) == Some('\r') && old.get_char(at) == Some('\n')
+        };
+        if splits_crlf(start) {
+            start -= 1;
+        }
+        if splits_crlf(old_end) {
+            old_end += 1;
+            new_end += 1;
+        }
+        let position = |at: usize| {
+            let line = old.char_to_line(at);
+            let col = old.char_to_utf16_cu(at) - old.char_to_utf16_cu(old.line_to_char(line));
+            (line, col)
+        };
+        let change = TextChange {
+            start: position(start),
+            end: position(old_end),
+            text: self.rope.slice(start..new_end).to_string(),
+        };
+        track.before = self.rope.clone();
+        Some(change)
+    }
+
     pub fn is_dirty(&self) -> bool {
-        self.dirty
+        self.saved_at != Some(self.undo.len())
+    }
+    pub fn len_chars(&self) -> usize {
+        self.rope.len_chars()
     }
     pub fn line_count(&self) -> usize {
         self.rope.len_lines()
@@ -77,6 +213,11 @@ impl Buffer {
         self.line_text(line).chars().count()
     }
 
+    /// Cursor position as a char index.
+    pub fn cursor(&self) -> usize {
+        self.cursor
+    }
+
     /// Cursor position as (line, column), both zero-based.
     pub fn line_col(&self) -> (usize, usize) {
         let line = self.rope.char_to_line(self.cursor);
@@ -89,50 +230,614 @@ impl Buffer {
         (a != self.cursor).then(|| (a.min(self.cursor), a.max(self.cursor)))
     }
 
+    fn cursor_state(&self, id: usize) -> CursorState {
+        if Some(id) == self.cursor_id {
+            CursorState {
+                pos: self.cursor,
+                anchor: self.anchor,
+                goal_col: self.goal_col,
+            }
+        } else {
+            self.other_cursors
+                .iter()
+                .find(|(key, _)| *key == id)
+                .map_or_else(CursorState::default, |(_, state)| *state)
+        }
+    }
+
+    pub fn cursor_view(&self, id: usize) -> (usize, Option<(usize, usize)>) {
+        let c = self.cursor_state(id);
+        let selection = c
+            .anchor
+            .filter(|&a| a != c.pos)
+            .map(|a| (a.min(c.pos), a.max(c.pos)));
+        (self.rope.char_to_line(c.pos), selection)
+    }
+
+    pub fn use_cursor(&mut self, id: usize) {
+        if self.cursor_id == Some(id) {
+            return;
+        }
+        let next = self.cursor_state(id);
+        self.other_cursors.retain(|(key, _)| *key != id);
+        if let Some(old) = self.cursor_id {
+            self.other_cursors.push((old, self.cursor_state(old)));
+        }
+        (self.cursor, self.anchor, self.goal_col) = (next.pos, next.anchor, next.goal_col);
+        self.cursor_id = Some(id);
+        self.group_open = false;
+    }
+
+    pub fn copy_cursor_to(&mut self, id: usize) {
+        self.other_cursors.retain(|(key, _)| *key != id);
+        self.other_cursors.push((
+            id,
+            CursorState {
+                pos: self.cursor,
+                anchor: self.anchor,
+                goal_col: self.goal_col,
+            },
+        ));
+    }
+
+    pub fn forget_cursor(&mut self, id: usize) {
+        if self.cursor_id == Some(id) {
+            self.cursor_id = None;
+        }
+        self.other_cursors.retain(|(key, _)| *key != id);
+    }
+
     // ----- editing -----
 
     pub fn insert_str(&mut self, s: &str) {
-        self.delete_selection();
-        self.rope.insert(self.cursor, s);
-        self.cursor += s.chars().count();
-        self.edited();
+        let (start, end) = self.selection().unwrap_or((self.cursor, self.cursor));
+        self.replace_range(start, end, s);
+    }
+
+    /// Insert pasted text as its own undo step.
+    pub fn paste(&mut self, s: &str) {
+        self.group_open = false;
+        self.insert_str(s);
+        self.group_open = false;
+    }
+
+    pub fn selected_text(&self) -> Option<String> {
+        let (s, e) = self.selection()?;
+        Some(self.rope.slice(s..e).to_string())
     }
 
     pub fn backspace(&mut self) {
-        if !self.delete_selection() && self.cursor > 0 {
-            self.rope.remove(self.cursor - 1..self.cursor);
-            self.cursor -= 1;
-            self.edited();
+        match self.selection() {
+            Some((s, e)) => self.replace_range(s, e, ""),
+            None if self.cursor > 0 => {
+                let c = self.cursor;
+                let pair = closing(self.rope.char(c - 1))
+                    .is_some_and(|close| self.char_at(c) == Some(close));
+                self.replace_range(c - 1, c + usize::from(pair), "");
+            }
+            None => {}
+        }
+    }
+
+    fn char_at(&self, i: usize) -> Option<char> {
+        (i < self.rope.len_chars()).then(|| self.rope.char(i))
+    }
+
+    /// Type one char. A bracket or a quote adds its pair, or wraps the selection.
+    /// A closing char that is already at the cursor is skipped, not inserted again.
+    pub fn type_char(&mut self, c: char) {
+        let quote = matches!(c, '"' | '\'' | '`');
+        let close = if quote { Some(c) } else { closing(c) };
+        if let (Some((s, e)), Some(close)) = (self.selection(), close) {
+            let inner = self.rope.slice(s..e).to_string();
+            self.group_open = false;
+            self.replace_range(s, e, &format!("{c}{inner}{close}"));
+            let end = s + 1 + inner.chars().count();
+            return self.finish_edit(end, Some(s + 1));
+        }
+        let (prev, next) = (
+            self.cursor.checked_sub(1).and_then(|i| self.char_at(i)),
+            self.char_at(self.cursor),
+        );
+        if (quote || matches!(c, ')' | ']' | '}')) && next == Some(c) && self.selection().is_none()
+        {
+            return self.right(false);
+        }
+        if let Some(close) = close {
+            let word = |x: Option<char>| x.is_some_and(|x| x.is_alphanumeric() || x == '_');
+            let room = if quote {
+                !word(prev) && !word(next)
+            } else {
+                next.is_none_or(|n| n.is_whitespace() || matches!(n, ')' | ']' | '}' | ',' | ';'))
+            };
+            if room {
+                let at = self.cursor;
+                self.group_open = false;
+                self.replace_range(at, at, &format!("{c}{close}"));
+                return self.finish_edit(at + 1, None);
+            }
+        }
+        self.insert_str(c.encode_utf8(&mut [0; 4]));
+    }
+
+    /// Insert a line break. The new line gets the indent of the line above. After an open
+    /// bracket it gets one more `unit`. Between two brackets the closing one moves to its own line.
+    pub fn insert_newline(&mut self, unit: &str) {
+        let (start, end) = self.selection().unwrap_or((self.cursor, self.cursor));
+        let line = self.rope.char_to_line(start);
+        let before: String = self.rope.slice(self.line_start(line)..start).to_string();
+        let indent: String = before
+            .chars()
+            .take_while(|c| matches!(c, ' ' | '\t'))
+            .collect();
+        let opener = before
+            .trim_end()
+            .chars()
+            .last()
+            .filter(|&c| closing(c).is_some() && c != '"');
+        let extra = if opener.is_some() { unit } else { "" };
+        let between = opener.is_some_and(|o| self.char_at(end) == closing(o));
+        let head = format!("\n{indent}{extra}");
+        let ins = if between {
+            format!("{head}\n{indent}")
+        } else {
+            head.clone()
+        };
+        self.group_open = false;
+        self.replace_range(start, end, &ins);
+        if between {
+            self.finish_edit(start + head.chars().count(), None);
         }
     }
 
     pub fn delete_forward(&mut self) {
-        if !self.delete_selection() && self.cursor < self.rope.len_chars() {
-            self.rope.remove(self.cursor..self.cursor + 1);
-            self.edited();
+        match self.selection() {
+            Some((s, e)) => self.replace_range(s, e, ""),
+            None if self.cursor < self.rope.len_chars() => {
+                self.replace_range(self.cursor, self.cursor + 1, "")
+            }
+            None => {}
         }
     }
 
-    fn delete_selection(&mut self) -> bool {
-        let Some((s, e)) = self.selection() else {
-            self.anchor = None;
-            return false;
-        };
-        self.rope.remove(s..e);
-        self.cursor = s;
-        self.anchor = None;
-        self.edited();
-        true
+    /// Delete from the start of the word before the cursor to the cursor.
+    pub fn delete_word_left(&mut self) {
+        match self.selection() {
+            Some((s, e)) => self.replace_range(s, e, ""),
+            None => self.replace_range(self.word_left_pos(), self.cursor, ""),
+        }
     }
 
-    fn edited(&mut self) {
-        self.dirty = true;
+    // ----- line edits -----
+
+    /// First and last line that a line command works on.
+    /// A selection that ends at the start of a line does not include that line.
+    fn touched_lines(&self) -> (usize, usize) {
+        let (s, e) = self.selection().unwrap_or((self.cursor, self.cursor));
+        let l0 = self.rope.char_to_line(s);
+        let mut l1 = self.rope.char_to_line(e);
+        if l1 > l0 && e == self.rope.line_to_char(l1) {
+            l1 -= 1;
+        }
+        (l0, l1)
+    }
+
+    fn line_end(&self, line: usize) -> usize {
+        self.line_start(line) + self.line_len(line)
+    }
+
+    /// Set the cursor and anchor after a line edit. The edit is the last undo step.
+    fn finish_edit(&mut self, cursor: usize, anchor: Option<usize>) {
+        let end = self.rope.len_chars();
+        self.cursor = cursor.min(end);
+        self.anchor = anchor.map(|a| a.min(end));
+        if let Some(last) = self.undo.last_mut() {
+            last.cursor_after = self.cursor;
+        }
+        self.group_open = false;
+        self.goal_col = self.line_col().1;
+    }
+
+    /// Copy the touched lines below themselves. The cursor moves into the copy.
+    pub fn duplicate_lines(&mut self) {
+        let (l0, l1) = self.touched_lines();
+        let (a, b) = (self.line_start(l0), self.line_end(l1));
+        let block = self.rope.slice(a..b).to_string();
+        let shift = block.chars().count() + 1;
+        let (c, an) = (self.cursor, self.anchor);
+        self.group_open = false;
+        self.replace_range(b, b, &format!("\n{block}"));
+        self.finish_edit(c + shift, an.map(|x| x + shift));
+    }
+
+    pub fn move_lines_up(&mut self) {
+        let (l0, l1) = self.touched_lines();
+        if l0 == 0 {
+            return;
+        }
+        let (p0, a, b) = (
+            self.line_start(l0 - 1),
+            self.line_start(l0),
+            self.line_end(l1),
+        );
+        let prev = self.rope.slice(p0..a - 1).to_string();
+        let block = self.rope.slice(a..b).to_string();
+        let shift = prev.chars().count() + 1;
+        let (c, an) = (self.cursor, self.anchor);
+        let map = |p: usize| if p <= b { p - shift } else { p };
+        self.group_open = false;
+        self.replace_range(p0, b, &format!("{block}\n{prev}"));
+        self.finish_edit(map(c), an.map(map));
+    }
+
+    pub fn move_lines_down(&mut self) {
+        let (l0, l1) = self.touched_lines();
+        let next = l1 + 1;
+        // No line below, or only the empty line after a final newline.
+        if next >= self.line_count()
+            || (next + 1 == self.line_count() && self.line_start(next) == self.rope.len_chars())
+        {
+            return;
+        }
+        let (a, b, n0, n1) = (
+            self.line_start(l0),
+            self.line_end(l1),
+            self.line_start(next),
+            self.line_end(next),
+        );
+        let block = self.rope.slice(a..b).to_string();
+        let nxt = self.rope.slice(n0..n1).to_string();
+        let shift = nxt.chars().count() + 1;
+        let (c, an) = (self.cursor, self.anchor);
+        let map = |p: usize| if p <= b + 1 { p + shift } else { p };
+        self.group_open = false;
+        self.replace_range(a, n1, &format!("{nxt}\n{block}"));
+        self.finish_edit(map(c), an.map(map));
+    }
+
+    /// Add `unit` at the start of each touched line.
+    pub fn indent_lines(&mut self, unit: &str) {
+        let n = unit.chars().count();
+        self.edit_lines(|l| (format!("{unit}{l}"), 0, n));
+    }
+
+    /// Remove up to `width` spaces, or one tab, at the start of each touched line.
+    pub fn unindent_lines(&mut self, width: usize) {
+        self.edit_lines(|l| {
+            let spaces = l.chars().take(width).take_while(|&c| c == ' ').count();
+            let cut = if spaces > 0 {
+                spaces
+            } else {
+                usize::from(l.starts_with('\t'))
+            };
+            (l.chars().skip(cut).collect(), cut, 0)
+        });
+    }
+
+    /// Rewrite each touched line. `f` returns the new line, the chars that it removed from the
+    /// start and the chars that it added at the start. The cursor and the anchor follow their text.
+    fn edit_lines(&mut self, f: impl Fn(&str) -> (String, usize, usize)) {
+        let (l0, l1) = self.touched_lines();
+        let (a, b) = (self.line_start(l0), self.line_end(l1));
+        let edits: Vec<(String, usize, usize)> = (l0..=l1).map(|l| f(&self.line_text(l))).collect();
+        let new: String = edits
+            .iter()
+            .map(|e| e.0.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        if new == self.rope.slice(a..b) {
+            return;
+        }
+        let delta = new.chars().count() as isize - (b - a) as isize;
+        let map = |p: usize| -> usize {
+            let k = self.rope.char_to_line(p);
+            if k < l0 {
+                return p;
+            }
+            if k > l1 {
+                return (p as isize + delta) as usize;
+            }
+            let new_start: usize = edits[..k - l0]
+                .iter()
+                .map(|e| e.0.chars().count() + 1)
+                .sum();
+            let (_, removed, added) = &edits[k - l0];
+            let col = p - self.rope.line_to_char(k);
+            a + new_start + col.saturating_sub(*removed) + added
+        };
+        let (c, an) = (map(self.cursor), self.anchor.map(map));
+        self.group_open = false;
+        self.replace_range(a, b, &new);
+        self.finish_edit(c, an);
+    }
+
+    // ----- find and replace -----
+
+    /// Select `start..end`. The cursor goes to `end`.
+    pub fn select(&mut self, start: usize, end: usize) {
+        self.group_open = false;
+        self.anchor = Some(start.min(self.rope.len_chars()));
+        self.cursor = end.min(self.rope.len_chars());
+        self.goal_col = self.line_col().1;
+    }
+
+    /// Find the next match of `query`, as a char range. It wraps around the text.
+    /// Forward finds the first match that starts at `from` or after it.
+    /// Backward finds the last match that starts before `from`.
+    /// A query without capital letters ignores case.
+    pub fn find(&self, query: &str, from: usize, forward: bool) -> Option<(usize, usize)> {
+        if query.is_empty() {
+            return None;
+        }
+        let fold = !query.chars().any(|c| c.is_ascii_uppercase());
+        let needle = fold_ascii(query, fold);
+        let qlen = query.chars().count();
+        let len = self.rope.len_chars();
+        let from = from.min(len);
+        // A match that starts before `from` can end `qlen - 1` chars after it.
+        let upto = (from + qlen).min(len);
+        let mut hit = None;
+        if forward {
+            self.scan(&needle, fold, from, len, |p| {
+                hit = Some(p);
+                false
+            });
+            if hit.is_none() {
+                self.scan(&needle, fold, 0, upto, |p| {
+                    hit = Some(p);
+                    false
+                });
+            }
+        } else {
+            self.scan(&needle, fold, 0, upto, |p| {
+                if p < from {
+                    hit = Some(p);
+                }
+                p < from
+            });
+            if hit.is_none() {
+                self.scan(&needle, fold, from, len, |p| {
+                    hit = Some(p);
+                    true
+                });
+            }
+        }
+        hit.map(|p| (p, p + qlen))
+    }
+
+    /// Call `f` with the char index of each match of `needle` in `start..end`, in order.
+    /// Stop when `f` returns false. If `fold` is set, lower the text as it comes in.
+    fn scan(
+        &self,
+        needle: &str,
+        fold: bool,
+        start: usize,
+        end: usize,
+        mut f: impl FnMut(usize) -> bool,
+    ) {
+        let mut buf = String::new(); // the carried tail, then the next chunk
+        let mut buf_start = start; // char index of the first char in `buf`
+        for chunk in self.rope.slice(start..end).chunks() {
+            let at = buf.len();
+            buf.push_str(chunk);
+            if fold {
+                buf[at..].make_ascii_lowercase();
+            }
+            let (mut last_byte, mut col, mut matched_end) = (0, buf_start, 0);
+            for (i, _) in buf.match_indices(needle) {
+                col += buf[last_byte..i].chars().count();
+                last_byte = i;
+                matched_end = i + needle.len();
+                if !f(col) {
+                    return;
+                }
+            }
+            // A match can cross into the next chunk. Keep a tail that is too short to hold one.
+            let mut keep = matched_end.max(buf.len().saturating_sub(needle.len() - 1));
+            while !buf.is_char_boundary(keep) {
+                keep += 1;
+            }
+            buf_start += buf[..keep].chars().count();
+            buf.drain(..keep);
+        }
+    }
+
+    /// Replace the selection with `with` if the selection is a match of `query`.
+    pub fn replace_match(&mut self, query: &str, with: &str) -> bool {
+        let fold = !query.chars().any(|c| c.is_ascii_uppercase());
+        match self.selected_text() {
+            Some(t) if !query.is_empty() && fold_ascii(&t, fold) == fold_ascii(query, fold) => {
+                self.group_open = false;
+                self.insert_str(with);
+                self.group_open = false;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Replace every match in the text, as one undo step. It returns the number of matches.
+    pub fn replace_all(&mut self, query: &str, with: &str) -> usize {
+        if query.is_empty() {
+            return 0;
+        }
+        let fold = !query.chars().any(|c| c.is_ascii_uppercase());
+        let needle = fold_ascii(query, fold);
+        let len = query.chars().count();
+        let mut matches = Vec::new();
+        self.scan(&needle, fold, 0, self.len_chars(), |at| {
+            matches.push((at, self.rope.slice(at..at + len).to_string()));
+            true
+        });
+        let count = matches.len();
+        if count > 0 {
+            let (cursor_before, anchor_before) = (self.cursor, self.anchor);
+            let text = EditText::Multiple {
+                matches,
+                inserted: with.to_string(),
+            };
+            self.apply_edit(&text, true);
+            self.record(Edit {
+                text,
+                cursor_before,
+                anchor_before,
+                cursor_after: cursor_before,
+            });
+            self.finish_edit(cursor_before, None);
+        }
+        count
+    }
+
+    pub fn undo(&mut self) {
+        let Some(edit) = self.undo.pop() else { return };
+        self.apply_edit(&edit.text, false);
+        self.cursor = edit.cursor_before;
+        self.anchor = edit.anchor_before;
+        self.redo.push(edit);
+        self.history_moved();
+    }
+
+    pub fn redo(&mut self) {
+        let Some(edit) = self.redo.pop() else { return };
+        self.apply_edit(&edit.text, true);
+        self.cursor = edit.cursor_after;
+        self.anchor = None;
+        self.undo.push(edit);
+        self.history_moved();
+    }
+
+    fn history_moved(&mut self) {
+        self.group_open = false;
+        self.goal_col = self.line_col().1;
+    }
+
+    fn apply_edit(&mut self, text: &EditText, forward: bool) {
+        let mut apply = |at, removed: &str, inserted: &str| {
+            let (remove, insert) = if forward {
+                (removed, inserted)
+            } else {
+                (inserted, removed)
+            };
+            self.splice(at, remove.chars().count(), insert);
+        };
+        match text {
+            EditText::Single(s) => apply(s.at, &s.removed, &s.inserted),
+            EditText::Multiple { matches, inserted } => {
+                let apply_match = |(at, removed): &(usize, String)| apply(*at, removed, inserted);
+                if forward {
+                    matches.iter().rev().for_each(apply_match);
+                } else {
+                    matches.iter().for_each(apply_match);
+                }
+            }
+        }
+        self.version += 1;
+    }
+
+    fn record(&mut self, edit: Edit) {
+        self.redo.clear();
+        if self.saved_at.is_some_and(|n| n > self.undo.len()) {
+            self.saved_at = None;
+        }
+        self.undo.push(edit);
+    }
+
+    fn splice(&mut self, at: usize, remove_len: usize, insert: &str) {
+        let end = at + remove_len;
+        let len = insert.chars().count();
+        if let Some(track) = &mut self.tracked {
+            track.range = Some(match track.range {
+                None => (at, end, at + len),
+                Some((start, old_end, new_end)) => {
+                    // Above the changed range, a position moves by the length of the edit.
+                    // After the changed range, an offset is the same in both versions.
+                    (
+                        start.min(at),
+                        old_end + end.saturating_sub(new_end),
+                        new_end.max(end) - remove_len + len,
+                    )
+                }
+            });
+        }
+        self.rope.remove(at..at + remove_len);
+        self.rope.insert(at, insert);
+        let shift = |p: usize| {
+            if p < at {
+                p
+            } else if p <= end {
+                at + len
+            } else {
+                p - remove_len + len
+            }
+        };
+        for (_, c) in &mut self.other_cursors {
+            let pos = shift(c.pos);
+            if pos != c.pos {
+                c.goal_col = pos - self.rope.line_to_char(self.rope.char_to_line(pos));
+            }
+            c.pos = pos;
+            c.anchor = c.anchor.map(shift);
+        }
+    }
+
+    /// Replace the chars in `start..end` with `ins`, move the cursor after it, and record the edit.
+    fn replace_range(&mut self, start: usize, end: usize, ins: &str) {
+        if start == end && ins.is_empty() {
+            self.anchor = None;
+            return;
+        }
+        let removed = self.rope.slice(start..end).to_string();
+        let (cursor_before, anchor_before) = (self.cursor, self.anchor);
+        let plain = self.selection().is_none();
+        self.version += 1;
+        self.splice(start, end - start, ins);
+        self.cursor = start + ins.chars().count();
+        self.anchor = None;
+        let merged = plain
+            && self.group_open
+            && self.undo.last_mut().is_some_and(|edit| {
+                let EditText::Single(last) = &mut edit.text else {
+                    return false;
+                };
+                let typed = removed.is_empty()
+                    && last.removed.is_empty()
+                    && last.at + last.inserted.chars().count() == start;
+                let back = ins.is_empty() && last.inserted.is_empty() && end == last.at;
+                let del = ins.is_empty() && last.inserted.is_empty() && start == last.at;
+                if typed {
+                    last.inserted.push_str(ins);
+                } else if back {
+                    last.removed.insert_str(0, &removed);
+                    last.at = start;
+                } else if del {
+                    last.removed.push_str(&removed);
+                }
+                let hit = typed || back || del;
+                if hit {
+                    edit.cursor_after = self.cursor;
+                }
+                hit
+            });
+        if !merged {
+            self.record(Edit {
+                text: EditText::Single(Splice {
+                    at: start,
+                    removed,
+                    inserted: ins.to_string(),
+                }),
+                cursor_before,
+                anchor_before,
+                cursor_after: self.cursor,
+            });
+        }
+        self.group_open = true;
         self.goal_col = self.line_col().1;
     }
 
     // ----- movement (`select` extends the selection) -----
 
     fn move_to(&mut self, pos: usize, select: bool) {
+        self.group_open = false;
         if !select {
             self.anchor = None;
         } else if self.anchor.is_none() {
@@ -174,6 +879,44 @@ impl Buffer {
             self.move_v(line + 1, select);
         }
     }
+    pub fn word_left(&mut self, select: bool) {
+        self.move_h(self.word_left_pos(), select);
+    }
+    pub fn word_right(&mut self, select: bool) {
+        self.move_h(self.word_right_pos(), select);
+    }
+    pub fn select_all(&mut self) {
+        self.move_h(0, false);
+        self.move_h(self.rope.len_chars(), true);
+    }
+
+    /// Skip spaces, then skip one run of chars of the same class.
+    fn word_left_pos(&self) -> usize {
+        let mut p = self.cursor;
+        while p > 0 && class(self.rope.char(p - 1)) == Class::Space {
+            p -= 1;
+        }
+        if p > 0 {
+            let c = class(self.rope.char(p - 1));
+            while p > 0 && class(self.rope.char(p - 1)) == c {
+                p -= 1;
+            }
+        }
+        p
+    }
+    fn word_right_pos(&self) -> usize {
+        let (mut p, n) = (self.cursor, self.rope.len_chars());
+        while p < n && class(self.rope.char(p)) == Class::Space {
+            p += 1;
+        }
+        if p < n {
+            let c = class(self.rope.char(p));
+            while p < n && class(self.rope.char(p)) == c {
+                p += 1;
+            }
+        }
+        p
+    }
     pub fn home(&mut self) {
         let start = self.line_start(self.line_col().0);
         self.move_h(start, false);
@@ -187,5 +930,14 @@ impl Buffer {
     pub fn set_cursor_at(&mut self, line: usize, col: usize, select: bool) {
         let line = line.min(self.line_count() - 1);
         self.move_h(self.line_start(line) + col.min(self.line_len(line)), select);
+    }
+}
+
+/// Lower case ASCII letters if `fold` is set. The byte length does not change.
+fn fold_ascii(s: &str, fold: bool) -> String {
+    if fold {
+        s.to_ascii_lowercase()
+    } else {
+        s.to_string()
     }
 }

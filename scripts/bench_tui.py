@@ -1,0 +1,55 @@
+#!/usr/bin/env python3
+"""Startup time and key latency of the real binary.
+
+Run: python3 scripts/bench_tui.py target/release/zen
+"""
+import os, pty, sys, time, select, struct, fcntl, termios
+
+def run(path):
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.execv(sys.argv[1], [sys.argv[1], path])
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 50, 160, 0, 0))
+    t0 = time.perf_counter()
+    def drain(timeout):
+        got = b""
+        while True:
+            r, _, _ = select.select([fd], [], [], timeout)
+            if not r: return got
+            try: d = os.read(fd, 65536)
+            except OSError: return got
+            if not d: return got
+            got += d
+            timeout = 0.02
+    # first frame
+    first = b""
+    while b"\x1b" not in first or len(first) < 500:
+        r, _, _ = select.select([fd], [], [], 5)
+        if not r: break
+        first += os.read(fd, 65536)
+    start = time.perf_counter() - t0
+    drain(0.3)
+    lat = []
+    for _ in range(30):
+        t = time.perf_counter()
+        os.write(fd, b"a")
+        select.select([fd], [], [], 2)
+        os.read(fd, 65536)
+        lat.append(time.perf_counter() - t)
+        drain(0.02)
+    os.write(fd, b"\x11\x11")
+    time.sleep(0.1)
+    try: os.waitpid(pid, os.WNOHANG)
+    except Exception: pass
+    lat.sort()
+    return start, lat[len(lat)//2], lat[-1]
+
+import tempfile
+_d = tempfile.mkdtemp(prefix="zen-bench-")
+big = _d + "/big.txt"
+open(big, "w").write("let value = compute(a, b, c); // some code\n" * 100000)
+small = _d + "/small.txt"
+open(small, "w").write("hello\n")
+for name, p in (("small file", small), ("4 MB file", big)):
+    s = [run(p) for _ in range(5)]
+    print(f"{name:<12} first frame {min(x[0] for x in s)*1000:6.1f} ms   key->screen median {sorted(x[1] for x in s)[2]*1000:5.2f} ms   worst {max(x[2] for x in s)*1000:5.2f} ms")

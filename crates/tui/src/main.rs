@@ -1,35 +1,67 @@
-use zen_core::Buffer;
+mod config;
+mod draw;
+mod git;
+mod highlight;
+mod keys;
+mod lsp;
+mod overlay;
+mod session;
+
+use config::Config;
+use overlay::{Completions, Overlay};
+use zen_core::{Buffer, fuzzy};
+use zen_lsp::{CompletionItem, Event as LspEvent, SyncKind};
+use zen_syntax::{Lang, lang_for_path};
 use ratatui::{
-    DefaultTerminal, Frame,
+    DefaultTerminal,
     crossterm::{
         execute,
         event::{
-            self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
-            KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+            self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+            Event, MouseEventKind,
         },
     },
-    layout::{Constraint, Layout, Rect},
-    style::{Color, Modifier, Style},
-    text::{Line, Span},
-    widgets::{Block, Borders, Paragraph},
+    layout::Rect,
 };
 use std::{
+    collections::HashMap,
     fs, io,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+    time::{Duration, Instant},
 };
 
 const SIDEBAR_WIDTH: u16 = 28;
-const TAB: &str = "    ";
+static NEXT_DOC: AtomicU64 = AtomicU64::new(1);
 
 struct Doc {
+    id: u64,
     buf: Buffer,
     sx: usize, // first visible column
     sy: usize, // first visible line
+    hl: Option<highlight::Lines>,
+    hl_sent: Option<u64>, // text version that we sent to the worker
+    hl_done: Option<u64>, // text version of `hl`
+    marks: HashMap<usize, git::Mark>,
+    git_stale: bool, // the marks need a refresh
+    git_version: u64,
+    git_edit: Instant,
+    git_working: bool,
+    lsp_opened: bool,
+    lsp_sent: Option<u64>, // text version that the language server has
+    lsp_seen: u64,         // last text version that we looked at
+    lsp_edit: Instant,     // when the text changed the last time
+    diags: Vec<zen_lsp::Diagnostic>,
 }
 
 impl Doc {
     fn new(buf: Buffer) -> Self {
-        Self { buf, sx: 0, sy: 0 }
+        let id = NEXT_DOC.fetch_add(1, Ordering::Relaxed);
+        let now = Instant::now();
+        Self { id, buf, sx: 0, sy: 0, hl: None, hl_sent: None, hl_done: None, marks: HashMap::new(), git_stale: true, git_version: 0, git_edit: now, git_working: false, lsp_opened: false, lsp_sent: None, lsp_seen: 0, lsp_edit: now, diags: vec![] }
+    }
+    fn lang(&self) -> Option<Lang> {
+        self.buf.path.as_deref().and_then(lang_for_path)
     }
     fn name(&self) -> String {
         self.buf
@@ -63,6 +95,21 @@ fn list_dir(dir: &Path, depth: usize) -> Vec<Node> {
     v
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Req {
+    Definition,
+    Hover,
+    Completion,
+}
+
+/// A view of a document. The focused pane keeps its scroll position in the document itself.
+struct Pane {
+    id: usize,
+    doc: usize, // index in `docs`
+    sx: usize,
+    sy: usize,
+}
+
 #[derive(PartialEq)]
 enum Focus {
     Editor,
@@ -79,6 +126,24 @@ struct App {
     msg: String,
     confirm: bool, // a destructive key waits for a second press
     quit: bool,
+    clip: String, // internal clipboard. The system clipboard is the fallback for paste only.
+    plugins: zen_plugin::Host,
+    panes: Vec<Pane>,
+    pane: usize,            // the focused pane
+    pane_rects: Vec<Rect>,  // where the panes were drawn
+    root: PathBuf, // the folder of the sidebar
+    servers: HashMap<&'static str, lsp::State>, // by language name
+    req: Option<(u64, Req)>,                    // the question that a server has to answer
+    git_status: HashMap<PathBuf, char>,
+    git_stale: bool,
+    git: git::Worker,
+    git_pending: usize, // questions that the git thread has not answered
+    file_picker_id: u64,
+    cfg: Config,
+    worker: highlight::Worker,
+    overlay: Option<Overlay>,
+    find_from: usize, // where an incremental find starts
+    last_query: String,
     // Layout of the last frame. The mouse handler uses it.
     tab_hits: Vec<(u16, u16)>,
     side_area: Rect,
@@ -88,17 +153,35 @@ struct App {
 }
 
 impl App {
-    fn new(files: Vec<PathBuf>) -> Self {
+    fn new(files: Vec<PathBuf>, cfg: Config) -> Self {
         let mut app = Self {
             docs: vec![],
             active: 0,
             tree: list_dir(&std::env::current_dir().unwrap_or_default(), 0),
             sel: 0,
-            sidebar: true,
+            sidebar: cfg.sidebar,
             focus: Focus::Editor,
             msg: String::new(),
             confirm: false,
             quit: false,
+            clip: String::new(),
+            plugins: zen_plugin::Host::new(),
+            panes: vec![Pane { id: 0, doc: 0, sx: 0, sy: 0 }],
+            pane: 0,
+            pane_rects: vec![],
+            root: std::env::current_dir().unwrap_or_default(),
+            servers: HashMap::new(),
+            req: None,
+            git_status: HashMap::new(),
+            git_stale: true,
+            git: git::Worker::new(),
+            git_pending: 0,
+            file_picker_id: 0,
+            cfg,
+            worker: highlight::Worker::new(),
+            overlay: None,
+            find_from: 0,
+            last_query: String::new(),
             tab_hits: vec![],
             side_area: Rect::default(),
             side_off: 0,
@@ -114,6 +197,129 @@ impl App {
         app
     }
 
+    /// Make pane `i` the active one. Each pane keeps its own scroll position.
+    fn focus_pane(&mut self, i: usize) {
+        let (sx, sy) = (self.docs[self.active].sx, self.docs[self.active].sy);
+        if let Some(p) = self.panes.get_mut(self.pane) {
+            (p.sx, p.sy) = (sx, sy);
+        }
+        self.show_pane(i);
+    }
+
+    fn show_pane(&mut self, i: usize) {
+        self.pane = i;
+        let p = &self.panes[self.pane];
+        let (sx, sy) = (p.sx, p.sy);
+        self.select_tab(p.doc);
+        let d = &mut self.docs[self.active];
+        (d.sx, d.sy) = (sx, sy.min(d.buf.line_count() - 1));
+        if let Some(&area) = self.pane_rects.get(i) {
+            self.edit_area = area;
+            self.gutter = (d.buf.line_count().to_string().len() as u16 + 3).max(5);
+        }
+        self.focus = Focus::Editor;
+    }
+
+    fn select_tab(&mut self, i: usize) {
+        self.active = i;
+        let pane = &mut self.panes[self.pane];
+        pane.doc = i;
+        self.docs[i].buf.use_cursor(pane.id);
+    }
+
+    /// What the plugins can see of the active file.
+    fn snapshot(&self) -> zen_plugin::Snapshot {
+        let d = &self.docs[self.active];
+        let (line, col) = d.buf.line_col();
+        zen_plugin::Snapshot {
+            text: d.buf.text(),
+            selection: d.buf.selected_text(),
+            path: d.buf.path.as_ref().map(|p| p.display().to_string()),
+            line: line + 1,
+            col: col + 1,
+        }
+    }
+
+    /// Do what a plugin asked for.
+    fn apply(&mut self, actions: Vec<zen_plugin::Action>) {
+        for a in actions {
+            match a {
+                zen_plugin::Action::Insert(text) => self.doc().buf.paste(&text),
+                zen_plugin::Action::Notify(text) => self.msg = text,
+            }
+        }
+        self.follow_cursor();
+    }
+
+    fn run_plugin(&mut self, name: &str) {
+        self.focus = Focus::Editor;
+        let snap = self.snapshot();
+        match self.plugins.run(name, &snap) {
+            Ok(actions) => self.apply(actions),
+            Err(e) => self.msg = format!("plugin error: {e}"),
+        }
+    }
+
+    fn fire(&mut self, event: &str) {
+        if !self.plugins.has_hook(event) {
+            return;
+        }
+        let snap = self.snapshot();
+        let actions = self.plugins.fire(event, &snap, snap.path.as_deref());
+        self.apply(actions);
+    }
+
+    fn load_plugins(&mut self) {
+        let errors = Config::plugins_dir().map(|d| self.plugins.load_dir(&d)).unwrap_or_default();
+        if self.plugins.has_hook("open") {
+            let active = self.active;
+            for i in 0..self.docs.len() {
+                if self.docs[i].buf.path.is_some() {
+                    self.select_tab(i);
+                    self.fire("open");
+                }
+            }
+            self.select_tab(active);
+        }
+        if self.msg.is_empty() && let Some(error) = errors.into_iter().next() {
+            self.msg = error;
+        }
+    }
+
+    fn open_tutorial(&mut self) {
+        if self.docs.len() == 1 && self.docs[0].buf.path.is_none() && !self.docs[0].buf.is_dirty() {
+            self.docs.clear();
+        }
+        self.docs.push(Doc::new(Buffer::from_str(include_str!("tutorial.txt"))));
+        self.select_tab(self.docs.len() - 1);
+        self.focus = Focus::Editor;
+    }
+
+    /// The files that are open, with their cursor and scroll position.
+    fn session(&self) -> session::Session {
+        let open: Vec<&Doc> = self.docs.iter().filter(|d| d.buf.path.is_some()).collect();
+        let active = open.iter().position(|d| d.id == self.docs[self.active].id).unwrap_or(0);
+        let files = open
+            .iter()
+            .map(|d| {
+                let (line, col) = d.buf.line_col();
+                let path = d.buf.path.clone().unwrap_or_default();
+                session::Entry { path: std::path::absolute(&path).unwrap_or(path), line, col, sy: d.sy }
+            })
+            .collect();
+        session::Session { files, active }
+    }
+
+    fn restore(&mut self, s: &session::Session) {
+        for e in &s.files {
+            self.open_file(e.path.clone());
+            let d = self.doc();
+            d.buf.set_cursor_at(e.line, e.col, false);
+            d.sy = e.sy.min(d.buf.line_count() - 1);
+        }
+        self.select_tab(s.active.min(self.docs.len() - 1));
+    }
+
     fn doc(&mut self) -> &mut Doc {
         &mut self.docs[self.active]
     }
@@ -122,7 +328,7 @@ impl App {
 
     fn open_file(&mut self, path: PathBuf) {
         if let Some(i) = self.docs.iter().position(|d| d.buf.path.as_deref() == Some(&path)) {
-            self.active = i;
+            self.select_tab(i);
             return;
         }
         match Buffer::open(&path) {
@@ -132,8 +338,9 @@ impl App {
                     self.docs.clear();
                 }
                 self.docs.push(Doc::new(buf));
-                self.active = self.docs.len() - 1;
+                self.select_tab(self.docs.len() - 1);
                 self.focus = Focus::Editor;
+                self.fire("open");
             }
             Err(e) => self.msg = format!("Cannot open {}: {e}", path.display()),
         }
@@ -149,7 +356,14 @@ impl App {
         if self.docs.is_empty() {
             self.docs.push(Doc::new(Buffer::from_str("")));
         }
-        self.active = self.active.min(self.docs.len() - 1);
+        let last = self.docs.len() - 1;
+        for pane in &mut self.panes {
+            if pane.doc > i {
+                pane.doc -= 1;
+            }
+            pane.doc = pane.doc.min(last);
+        }
+        self.select_tab(self.panes[self.pane].doc);
     }
 
     fn activate(&mut self, i: usize) {
@@ -194,280 +408,284 @@ impl App {
         }
     }
 
-    // ----- input -----
+    // ----- language servers -----
 
-    fn on_key(&mut self, k: KeyEvent) {
-        if k.kind != KeyEventKind::Press {
-            return;
-        }
-        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
-        let alt = k.modifiers.contains(KeyModifiers::ALT);
-        let shift = k.modifiers.contains(KeyModifiers::SHIFT);
-        let armed = std::mem::take(&mut self.confirm);
-        self.msg.clear();
-
-        if ctrl {
-            match k.code {
-                KeyCode::Char('q') => {
-                    if self.docs.iter().any(|d| d.buf.is_dirty()) && !armed {
-                        self.msg = "Unsaved changes. Press Ctrl+Q again to quit.".into();
-                        self.confirm = true;
+    /// Start the server of the active file if needed, read what the servers say, and keep
+    /// the text of the active file in sync.
+    fn tick_lsp(&mut self) {
+        let d = &self.docs[self.active];
+        if let (Some(lang), Some(_)) = (d.lang(), d.buf.path.as_ref())
+            && !self.servers.contains_key(lang.name())
+                && let Some(cmd) = lsp::command_for(lang, &self.cfg.lsp) {
+                    let state = if !lsp::exists(&cmd[0]) {
+                        lsp::State::Missing(cmd[0].clone())
                     } else {
-                        self.quit = true;
-                    }
-                    return;
+                        match zen_lsp::Client::start(&cmd, &self.root) {
+                            Ok(c) => lsp::State::Running(c),
+                            Err(_) => lsp::State::Stopped(cmd[0].clone()),
+                        }
+                    };
+                    self.servers.insert(lang.name(), state);
                 }
-                KeyCode::Char('s') => {
-                    if let Err(e) = self.doc().buf.save() {
-                        self.msg = format!("Save failed: {e}");
-                    } else {
-                        self.msg = "Saved.".into();
-                    }
-                    return;
-                }
-                KeyCode::Char('w') => return self.close_tab(self.active, armed),
-                KeyCode::Char('n') => {
-                    self.docs.push(Doc::new(Buffer::from_str("")));
-                    self.active = self.docs.len() - 1;
-                    return;
-                }
-                KeyCode::Char('b') => {
-                    self.sidebar = !self.sidebar;
-                    self.focus = Focus::Editor;
-                    return;
-                }
-                KeyCode::Char('e') => {
-                    self.sidebar = true;
-                    self.focus = if self.focus == Focus::Editor { Focus::Sidebar } else { Focus::Editor };
-                    return;
-                }
-                KeyCode::PageUp => {
-                    self.active = (self.active + self.docs.len() - 1) % self.docs.len();
-                    return;
-                }
-                KeyCode::PageDown => {
-                    self.active = (self.active + 1) % self.docs.len();
-                    return;
-                }
-                _ => {}
+        let mut events = vec![];
+        for (&name, st) in &mut self.servers {
+            if let lsp::State::Running(c) = st {
+                events.extend(c.poll().into_iter().map(|e| (name, e)));
             }
         }
-
-        if self.focus == Focus::Sidebar {
-            match k.code {
-                KeyCode::Up => self.sel = self.sel.saturating_sub(1),
-                KeyCode::Down => self.sel = (self.sel + 1).min(self.tree.len().saturating_sub(1)),
-                KeyCode::Enter if !self.tree.is_empty() => self.activate(self.sel),
-                KeyCode::Esc => self.focus = Focus::Editor,
-                _ => {}
-            }
-            return;
+        for (name, e) in events {
+            self.on_lsp_event(name, e);
         }
-
-        let page = self.edit_area.height.max(1) as usize;
-        let b = &mut self.doc().buf;
-        match k.code {
-            KeyCode::Char(c) if !ctrl && !alt => b.insert_str(c.encode_utf8(&mut [0; 4])),
-            KeyCode::Enter => b.insert_str("\n"),
-            KeyCode::Tab => b.insert_str(TAB),
-            KeyCode::Backspace => b.backspace(),
-            KeyCode::Delete => b.delete_forward(),
-            KeyCode::Left => b.left(shift),
-            KeyCode::Right => b.right(shift),
-            KeyCode::Up => b.up(shift),
-            KeyCode::Down => b.down(shift),
-            KeyCode::Home => b.home(),
-            KeyCode::End => b.end(),
-            KeyCode::PageUp => (0..page).for_each(|_| b.up(shift)),
-            KeyCode::PageDown => (0..page).for_each(|_| b.down(shift)),
-            _ => return,
-        }
-        self.follow_cursor();
+        self.sync_active(false);
     }
 
-    fn on_mouse(&mut self, m: MouseEvent) {
-        let (x, y) = (m.column, m.row);
-        let armed = std::mem::take(&mut self.confirm);
-        match m.kind {
-            MouseEventKind::Down(MouseButton::Left) => {
-                if y == 0 {
-                    let hit = self.tab_hits.iter().position(|&(s, e)| x >= s && x < e);
-                    if let Some(i) = hit {
-                        if x + 3 >= self.tab_hits[i].1 {
-                            self.close_tab(i, armed);
-                        } else {
-                            self.active = i;
-                        }
+    /// Send the text of the active file to its server. It waits 150 ms after the last edit,
+    /// unless `now` is set.
+    fn sync_active(&mut self, now: bool) {
+        let d = &mut self.docs[self.active];
+        let version = d.buf.version();
+        if d.lsp_seen != version {
+            d.lsp_seen = version;
+            d.lsp_edit = Instant::now();
+        }
+        let (Some(lang), Some(path)) = (d.lang(), lsp_path(d)) else { return };
+        let Some(lsp::State::Running(c)) = self.servers.get_mut(lang.name()) else { return };
+        if !c.is_ready() {
+            return;
+        }
+        if !d.lsp_opened {
+            c.open(&path, lsp::language_id(lang), version as i64, &d.buf.text());
+            if c.sync_kind() == SyncKind::Incremental {
+                d.buf.track_text_changes();
+            }
+            (d.lsp_opened, d.lsp_sent) = (true, Some(version));
+        } else if d.lsp_sent != Some(version) && (now || d.lsp_edit.elapsed() >= Duration::from_millis(150)) {
+            match c.sync_kind() {
+                SyncKind::Incremental => {
+                    if let Some(change) = d.buf.take_text_change() {
+                        c.change_range(&path, version as i64, change.start, change.end, &change.text);
                     }
-                } else if self.sidebar && self.side_area.contains((x, y).into()) {
-                    self.focus = Focus::Sidebar;
-                    let i = self.side_off + (y - self.side_area.y) as usize;
-                    if i < self.tree.len() {
-                        self.sel = i;
-                        self.activate(i);
-                    }
-                } else if self.edit_area.contains((x, y).into()) {
-                    self.focus = Focus::Editor;
-                    self.place_cursor(x, y, false);
+                }
+                SyncKind::Full => c.change(&path, version as i64, &d.buf.text()),
+                SyncKind::None => {}
+            }
+            d.lsp_sent = Some(version);
+        }
+    }
+
+    fn lsp_saved(&mut self) {
+        self.sync_active(true);
+        let d = &self.docs[self.active];
+        if let (Some(lang), Some(path)) = (d.lang(), lsp_path(d))
+            && let Some(lsp::State::Running(c)) = self.servers.get_mut(lang.name())
+                && c.is_ready() && d.lsp_opened {
+                    c.save(&path);
+                }
+    }
+
+    fn on_lsp_event(&mut self, name: &'static str, e: LspEvent) {
+        match e {
+            LspEvent::Ready => {}
+            LspEvent::Exited => {
+                self.servers.insert(name, lsp::State::Stopped(name.to_string()));
+            }
+            LspEvent::Diagnostics { path, items } => {
+                if let Some(d) = self.docs.iter_mut().find(|d| lsp_path(d).as_deref() == Some(&path)) {
+                    d.diags = items;
                 }
             }
-            MouseEventKind::Drag(MouseButton::Left) if self.focus == Focus::Editor => {
-                self.place_cursor(x, y, true);
+            LspEvent::Definition { id, locations } if self.req == Some((id, Req::Definition)) => {
+                self.req = None;
+                match locations.first() {
+                    Some(loc) => {
+                        self.open_file(loc.path.clone());
+                        let b = &mut self.doc().buf;
+                        let col = zen_lsp::char_col(&b.line_text(loc.line.min(b.line_count() - 1)), loc.col);
+                        b.set_cursor_at(loc.line, col, false);
+                        self.follow_cursor();
+                    }
+                    None => self.msg = "No definition found.".into(),
+                }
             }
-            MouseEventKind::ScrollDown => {
-                let d = self.doc();
-                d.sy = (d.sy + 3).min(d.buf.line_count() - 1);
+            LspEvent::Hover { id, text } if self.req == Some((id, Req::Hover)) => {
+                self.req = None;
+                match text {
+                    Some(t) => self.overlay = Some(Overlay::Info(t.lines().map(String::from).collect())),
+                    None => self.msg = "No information here.".into(),
+                }
             }
-            MouseEventKind::ScrollUp => {
-                let d = self.doc();
-                d.sy = d.sy.saturating_sub(3);
+            LspEvent::Completion { id, items } if self.req == Some((id, Req::Completion)) => {
+                self.req = None;
+                self.show_completion(items);
             }
             _ => {}
         }
     }
 
-    fn place_cursor(&mut self, x: u16, y: u16, select: bool) {
-        let (a, g) = (self.edit_area, self.gutter);
-        let d = self.doc();
-        let line = d.sy + y.saturating_sub(a.y) as usize;
-        let col = d.sx + x.saturating_sub(a.x + g) as usize;
-        d.buf.set_cursor_at(line, col, select);
-        self.follow_cursor();
-    }
-
-    // ----- drawing -----
-
-    fn draw(&mut self, f: &mut Frame) {
-        let [tabs, body, status] =
-            Layout::vertical([Constraint::Length(1), Constraint::Min(1), Constraint::Length(1)]).areas(f.area());
-        let (side, edit) = if self.sidebar {
-            let [s, e] = Layout::horizontal([Constraint::Length(SIDEBAR_WIDTH), Constraint::Min(1)]).areas(body);
-            (s, e)
-        } else {
-            (Rect::default(), body)
-        };
-
-        let digits = self.docs[self.active].buf.line_count().to_string().len();
-        self.gutter = (digits as u16 + 2).max(4);
-        self.edit_area = edit; // includes the gutter
-
-        self.draw_tabs(f, tabs);
-        if self.sidebar {
-            self.draw_sidebar(f, side);
-        }
-        self.draw_editor(f, edit);
-        self.draw_status(f, status);
-    }
-
-    fn draw_tabs(&mut self, f: &mut Frame, area: Rect) {
-        self.tab_hits.clear();
-        let mut spans = vec![];
-        let mut x = area.x;
-        for (i, d) in self.docs.iter().enumerate() {
-            let label = format!(" {}{} ✕ ", d.name(), if d.buf.is_dirty() { "*" } else { "" });
-            let w = label.chars().count() as u16;
-            self.tab_hits.push((x, x + w));
-            x += w;
-            let style = if i == self.active {
-                Style::new().fg(Color::Black).bg(Color::Cyan).add_modifier(Modifier::BOLD)
-            } else {
-                Style::new().fg(Color::Gray)
-            };
-            spans.push(Span::styled(label, style));
-        }
-        f.render_widget(Paragraph::new(Line::from(spans)).style(Style::new().bg(Color::Rgb(30, 30, 30))), area);
-    }
-
-    fn draw_sidebar(&mut self, f: &mut Frame, area: Rect) {
-        let block = Block::new().borders(Borders::RIGHT).border_style(Style::new().fg(Color::DarkGray));
-        let inner = block.inner(area);
-        f.render_widget(block, area);
-        self.side_area = inner;
-        let h = inner.height as usize;
-        self.side_off = self.sel.saturating_sub(h.saturating_sub(1));
-        let lines: Vec<Line> = self
-            .tree
-            .iter()
-            .enumerate()
-            .skip(self.side_off)
-            .take(h)
-            .map(|(i, n)| {
-                let mark = if !n.dir { "  " } else if n.open { "▾ " } else { "▸ " };
-                let name = n.path.file_name().map_or(String::new(), |s| s.to_string_lossy().into_owned());
-                let mut style = if n.dir { Style::new().fg(Color::Blue) } else { Style::new() };
-                if i == self.sel {
-                    style = if self.focus == Focus::Sidebar {
-                        style.add_modifier(Modifier::REVERSED)
-                    } else {
-                        style.bg(Color::Rgb(50, 50, 50))
-                    };
-                }
-                Line::styled(format!("{}{mark}{name}", "  ".repeat(n.depth)), style)
-            })
-            .collect();
-        f.render_widget(Paragraph::new(lines), inner);
-    }
-
-    fn draw_editor(&mut self, f: &mut Frame, area: Rect) {
-        let g = self.gutter;
-        let text_w = area.width.saturating_sub(g) as usize;
+    fn lsp_request(&mut self, req: Req) {
+        self.sync_active(true);
         let d = &self.docs[self.active];
-        let sel = d.buf.selection();
-        let sel_style = Style::new().bg(Color::Rgb(60, 70, 110));
-        let mut lines = Vec::with_capacity(area.height as usize);
-        for row in 0..area.height as usize {
-            let ln = d.sy + row;
-            if ln >= d.buf.line_count() {
-                break;
+        let (Some(lang), Some(path)) = (d.lang(), lsp_path(d)) else {
+            self.msg = "No language server for this file.".into();
+            return;
+        };
+        let (line, col) = d.buf.line_col();
+        let col = zen_lsp::utf16_col(&d.buf.line_text(line), col);
+        match self.servers.get_mut(lang.name()) {
+            Some(lsp::State::Running(c)) if c.is_ready() => {
+                let id = match req {
+                    Req::Definition => c.definition(&path, line, col),
+                    Req::Hover => c.hover(&path, line, col),
+                    Req::Completion => c.completion(&path, line, col),
+                };
+                self.req = Some((id, req));
             }
-            let start = d.buf.line_start(ln);
-            let chars: Vec<char> = d.buf.line_text(ln).chars().skip(d.sx).take(text_w).collect();
-            let rel = |p: usize| p.saturating_sub(start + d.sx).min(chars.len());
-            let (a, b) = sel.map_or((0, 0), |(s, e)| (rel(s), rel(e)));
-            let s = |r: &[char]| r.iter().collect::<String>();
-            lines.push(Line::from(vec![
-                Span::styled(format!("{:>w$} ", ln + 1, w = g as usize - 1), Style::new().fg(Color::DarkGray)),
-                Span::raw(s(&chars[..a])),
-                Span::styled(s(&chars[a..b]), sel_style),
-                Span::raw(s(&chars[b..])),
-            ]));
-        }
-        f.render_widget(Paragraph::new(lines), area);
-
-        let (l, c) = d.buf.line_col();
-        if self.focus == Focus::Editor && l >= d.sy && c >= d.sx && l - d.sy < area.height as usize && c - d.sx < text_w {
-            f.set_cursor_position((area.x + g + (c - d.sx) as u16, area.y + (l - d.sy) as u16));
+            Some(s) => self.msg = s.label(),
+            None => self.msg = "No language server for this file.".into(),
         }
     }
 
-    fn draw_status(&self, f: &mut Frame, area: Rect) {
+    fn show_completion(&mut self, items: Vec<CompletionItem>) {
+        let b = &self.docs[self.active].buf;
+        let (line, col) = b.line_col();
+        let before: Vec<char> = b.line_text(line).chars().take(col).collect();
+        let prefix: String = before.iter().rev().take_while(|c| c.is_alphanumeric() || **c == '_').collect::<Vec<_>>().into_iter().rev().collect();
+        let mut scored: Vec<(i64, CompletionItem)> = items.into_iter().filter_map(|i| fuzzy::score(&prefix, &i.label).map(|s| (s, i))).collect();
+        scored.sort_by_key(|a| std::cmp::Reverse(a.0));
+        let items: Vec<CompletionItem> = scored.into_iter().take(12).map(|s| s.1).collect();
+        if items.is_empty() {
+            self.msg = "No completions.".into();
+        } else {
+            self.overlay = Some(Overlay::Complete(Completions { items, sel: 0, prefix: prefix.chars().count() }));
+        }
+    }
+
+    /// Move the cursor to the next problem after it. It wraps around.
+    fn next_problem(&mut self) {
         let d = &self.docs[self.active];
         let (l, c) = d.buf.line_col();
-        let lang = match d.buf.path.as_ref().and_then(|p| p.extension()).and_then(|e| e.to_str()) {
-            Some("rs") => "Rust",
-            Some("py") => "Python",
-            Some("lua") => "Lua",
-            Some("md") => "Markdown",
-            Some("toml") => "TOML",
-            Some("js") => "JavaScript",
-            _ => "Plain Text",
-        };
-        let file = d.buf.path.as_ref().map_or("untitled".into(), |p| p.display().to_string());
-        let left = if self.msg.is_empty() { format!(" {file}") } else { format!(" {file} — {}", self.msg) };
-        let right = format!("Ln {}, Col {}  UTF-8  {lang}  LSP: off ", l + 1, c + 1);
-        let pad = (area.width as usize).saturating_sub(left.chars().count() + right.chars().count());
-        let style = Style::new().fg(Color::Black).bg(Color::Gray);
-        f.render_widget(Paragraph::new(format!("{left}{}{right}", " ".repeat(pad))).style(style), area);
+        let mut spots: Vec<(usize, usize)> = d.diags.iter().map(|g| (g.line, zen_lsp::char_col(&d.buf.line_text(g.line.min(d.buf.line_count() - 1)), g.col))).collect();
+        spots.sort();
+        match spots.iter().find(|&&p| p > (l, c)).or(spots.first()) {
+            Some(&(line, col)) => {
+                self.doc().buf.set_cursor_at(line, col, false);
+                self.follow_cursor();
+            }
+            None => self.msg = "No problems.".into(),
+        }
+    }
+
+    /// Collect the new highlights. Ask the worker for the active tab if its text changed.
+    fn tick(&mut self) {
+        self.tick_lsp();
+        for done in self.worker.results() {
+            if let Some(d) = self.docs.iter_mut().find(|d| d.id == done.doc)
+                && d.hl_done.is_none_or(|v| v <= done.version) {
+                    d.hl = Some(done.lines);
+                    d.hl_done = Some(done.version);
+                }
+        }
+        if let Some(Overlay::Search(sb)) = &mut self.overlay {
+            sb.poll();
+        }
+        let replies: Vec<_> = self.git.replies().collect();
+        for reply in replies {
+            self.git_pending = self.git_pending.saturating_sub(1);
+            match reply {
+                git::Reply::Status(map) => self.git_status = map,
+                git::Reply::Marks { doc, version, marks } => {
+                    if let Some(d) = self.docs.iter_mut().find(|d| d.id == doc) {
+                        d.git_working = false;
+                        if version == d.buf.version() {
+                            d.marks = marks.into_iter().collect();
+                        }
+                    }
+                }
+                git::Reply::Files(id, files) => self.picker_files(id, files),
+            }
+        }
+        if self.git_stale {
+            self.git_stale = false;
+            self.git_pending += 1;
+            self.git.request(git::Request::Status);
+        }
+        for i in 0..self.docs.len() {
+            if self.panes.iter().all(|p| p.doc != i) {
+                continue;
+            }
+            let d = &mut self.docs[i];
+            let Some(path) = &d.buf.path else { continue };
+            let version = d.buf.version();
+            if version != d.git_version {
+                d.git_version = version;
+                d.git_edit = Instant::now();
+                d.git_stale = true;
+            }
+            if !d.git_stale || d.git_working || (d.buf.is_dirty() && d.git_edit.elapsed() < Duration::from_millis(120)) {
+                continue;
+            }
+            d.git_stale = false;
+            d.git_working = true;
+            self.git_pending += 1;
+            self.git.request(git::Request::Marks { doc: d.id, version, path: path.clone(), text: d.buf.snapshot() });
+        }
+        let d = &mut self.docs[self.active];
+        let version = d.buf.version();
+        match d.lang() {
+            Some(lang) => {
+                if d.hl_sent != Some(version) {
+                    d.hl_sent = Some(version);
+                    self.worker.request(highlight::Job { doc: d.id, version, lang, text: d.buf.snapshot() });
+                }
+            }
+            _ => d.hl = None,
+        }
+    }
+
+    /// How long to wait for a key. `None` means: until the user presses a key.
+    /// A thread or a server may owe us a result, so we look again soon.
+    fn wait(&self) -> Option<Duration> {
+        let d = &self.docs[self.active];
+        let hl_pending = d.hl_sent.is_some() && d.hl_sent != d.hl_done && d.lang().is_some();
+        if hl_pending || matches!(&self.overlay, Some(Overlay::Search(sb)) if sb.running()) {
+            return Some(Duration::from_millis(10));
+        }
+        let sync_pending = d.lsp_opened && d.lsp_sent != Some(d.buf.version());
+        let marks_pending = self.panes.iter().any(|p| {
+            let doc = &self.docs[p.doc];
+            doc.git_stale && doc.buf.path.is_some()
+        });
+        if sync_pending || marks_pending || self.req.is_some() || self.git_pending > 0 {
+            return Some(Duration::from_millis(30));
+        }
+        // A server can send problems at any time.
+        self.servers.values().any(|s| matches!(s, lsp::State::Running(_))).then_some(Duration::from_millis(100))
     }
 }
 
+fn lsp_path(d: &Doc) -> Option<PathBuf> {
+    let p = d.buf.path.as_ref()?;
+    fs::canonicalize(p).or_else(|_| std::path::absolute(p)).ok()
+}
+
 fn run(term: &mut DefaultTerminal, app: &mut App) -> io::Result<()> {
+    // The first frame comes before git, the language server and the highlighter start.
+    term.draw(|f| app.draw(f))?;
+    app.load_plugins();
     while !app.quit {
+        app.tick();
         term.draw(|f| app.draw(f))?;
         loop {
+            // While the worker is busy, wake up often to show its result.
+            if let Some(w) = app.wait()
+                && !event::poll(w)?
+            {
+                break;
+            }
             match event::read()? {
                 Event::Mouse(m) if m.kind == MouseEventKind::Moved => continue, // no redraw
                 Event::Key(k) => app.on_key(k),
+                Event::Paste(text) => app.paste(&text),
                 Event::Mouse(m) => app.on_mouse(m),
                 _ => {}
             }
@@ -478,11 +696,38 @@ fn run(term: &mut DefaultTerminal, app: &mut App) -> io::Result<()> {
 }
 
 fn main() -> io::Result<()> {
-    let mut app = App::new(std::env::args_os().skip(1).map(PathBuf::from).collect());
+    let (cfg, warnings) = Config::load();
+    let files: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
+    let cwd = std::env::current_dir().unwrap_or_default();
+    // Without file names, the editor opens the files of the last session in this folder.
+    let remember = files.is_empty();
+    let mut app = App::new(files, cfg);
+    if remember {
+        match session::Session::load(&cwd) {
+            Some(s) => app.restore(&s),
+            None => {
+                // The first start shows the tutorial once.
+                let seen = session::state_dir().map(|d| d.join("tutorial-seen"));
+                if seen.as_ref().is_some_and(|p| !p.exists()) {
+                    app.open_tutorial();
+                    if let Some(p) = seen {
+                        let _ = p.parent().map(fs::create_dir_all);
+                        let _ = fs::write(p, "");
+                    }
+                }
+            }
+        }
+    }
+    if let Some(w) = warnings.first() {
+        app.msg = w.clone();
+    }
     let mut term = ratatui::init();
-    execute!(io::stdout(), EnableMouseCapture)?;
+    execute!(io::stdout(), EnableMouseCapture, EnableBracketedPaste)?;
     let res = run(&mut term, &mut app);
-    let _ = execute!(io::stdout(), DisableMouseCapture);
+    let _ = execute!(io::stdout(), DisableMouseCapture, DisableBracketedPaste);
     ratatui::restore();
+    if remember {
+        app.session().save(&cwd);
+    }
     res
 }

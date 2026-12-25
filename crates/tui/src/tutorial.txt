@@ -1,0 +1,33 @@
+Welcome to Zen
+
+Zen is a fast text editor for the terminal. You do not need to learn
+commands. Type to write text. There are no modes.
+
+THE THREE KEYS TO REMEMBER
+
+  Ctrl+K   Open the command palette. It lists every command.
+           Type a part of a name, then press Enter.
+  Ctrl+P   Open a file. Type a part of the file name.
+  Ctrl+S   Save.
+
+MORE KEYS
+
+  Ctrl+F   Find in this file          Ctrl+R   Find and replace
+  Ctrl+T   Search in all files        Ctrl+G   Go to a line
+  Ctrl+Z   Undo                       Ctrl+Y   Redo
+  Ctrl+C   Copy                       Ctrl+X   Cut         Ctrl+V   Paste
+  Ctrl+D   Duplicate the line         Alt+Up / Alt+Down    Move the line
+  Ctrl+N   New tab                    Ctrl+W   Close tab
+  Ctrl+B   Show or hide the sidebar   Ctrl+Q   Quit
+
+You can also use the mouse to place the cursor, select text, scroll and
+click on tabs.
+
+TRY IT
+
+1. Press Ctrl+K and type "theme". Press Enter to change the colours.
+2. Press Ctrl+N to open a new tab. Type some text. Press Ctrl+S to save it.
+3. Press Ctrl+Q to quit. Zen opens your files again at the next start.
+
+To change the settings, make the file ~/.config/zen/config.toml.
+To read this page again, press Ctrl+K and choose "Open the tutorial".

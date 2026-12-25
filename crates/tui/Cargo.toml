@@ -10,3 +10,7 @@ path = "src/main.rs"
 [dependencies]
 zen-core.workspace = true
 ratatui.workspace = true
+zen-syntax.workspace = true
+zen-lsp.workspace = true
+zen-plugin.workspace = true
+similar = "2.7"
