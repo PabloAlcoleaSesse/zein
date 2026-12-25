@@ -512,6 +512,7 @@ impl Client {
                     Some(Kind::Init) => {
                         if msg.get("error").is_some() {
                             self.dead = true;
+                            events.push(Event::Exited);
                             return;
                         }
                         let sync = &result["capabilities"]["textDocumentSync"];
@@ -556,5 +557,34 @@ impl Drop for Client {
         }
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_server_that_fails_to_start_gives_an_exited_event() {
+        let body = r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"no typescript"}}"#;
+        let script = format!(
+            "printf 'Content-Length: {}\\r\\n\\r\\n{body}'; sleep 5",
+            body.len()
+        );
+        let cmd = ["sh".to_string(), "-c".to_string(), script];
+        let mut client = Client::start(&cmd, Path::new(".")).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut events = vec![];
+        while events.is_empty() && Instant::now() < deadline {
+            events = client.poll();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            events.iter().any(|e| matches!(e, Event::Exited)),
+            "got {} events",
+            events.len()
+        );
+        assert!(client.is_dead());
     }
 }

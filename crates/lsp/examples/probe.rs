@@ -1,6 +1,6 @@
 //! Try a language server. Run in a project folder:
 //! `cargo run -p zen-lsp --example probe -- <file> <line> <col> <server> [args...]`
-//! The line and the column start at 1. It prints what the server says about the file.
+//! The line and the column start at 1. Set `PROBE_LANG` to the `languageId` (for example `typescript`). It prints what the server says about the file.
 
 use std::{
     path::PathBuf,
@@ -22,7 +22,8 @@ fn main() {
     );
     let text = std::fs::read_to_string(&file).unwrap();
     let mut c = Client::start(&a[3..], &root).expect("cannot start the server");
-    c.open(&file, "x", 1, &text);
+    let lang = std::env::var("PROBE_LANG").unwrap_or_else(|_| "x".into());
+    c.open(&file, &lang, 1, &text);
     let (mut asked, deadline) = (false, Instant::now() + Duration::from_secs(60));
     let mut want = 0;
     while Instant::now() < deadline {
