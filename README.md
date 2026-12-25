@@ -72,6 +72,8 @@ Some commands have no key. Find them in the palette: Switch theme, Open the tuto
 - **Panes:** each pane has its own cursor and selection, even when two panes show the same file.
 - **Session:** `zen` without file names opens the files of the last session in the same folder, with the cursor and scroll position.
 - **File safety:** saves replace the file atomically and keep its permission bits. For a symbolic link, Zen saves its target.
+- **External changes:** Zen checks files when the window gets focus or when you switch tabs. It reloads clean tabs and asks before it overwrites a changed file.
+- **Recovery:** Zen writes unsaved text in plain text about once a second. It stores copies under `~/.local/state/zen/recovery/`, or under `$XDG_STATE_HOME/zen/recovery/` if set. On Unix, only your user can read the copies. Zen removes a copy when you save the file or quit normally. After a crash, Zen offers to recover the text when you next start it in the same project.
 - **Plugins:** Lua files add commands and react to events. See [docs/PLUGINS.md](docs/PLUGINS.md).
 - **Config:** tab size, theme, colours and language servers. See [docs/CONFIG.md](docs/CONFIG.md).
 
@@ -98,6 +100,7 @@ The release binary is about 10 MB. It contains the grammars and the Lua engine.
 - Project search works on one line at a time.
 - Syntax colours can take longer to appear in large files. The worker parses the whole file.
 - Language servers that require full sync get the whole text on each update.
+- Recovery cannot include edits after the last recovery write. A recovered tab asks before it overwrites an existing file.
 - Plugins are trusted code. They can use `io` and `os`.
 - The editor is tested on macOS. Linux should work. It has not been tried on Windows.
 

@@ -169,6 +169,39 @@ impl Buffer {
         self.group_open = false;
     }
 
+    pub fn reload(&mut self, new: Self) {
+        let (line, col) = self.line_col();
+        let len = new.rope.len_chars();
+        self.rope = new.rope;
+        self.revision = new.revision;
+        for (_, cursor) in &mut self.other_cursors {
+            cursor.pos = cursor.pos.min(len);
+            cursor.anchor = None;
+        }
+        self.set_cursor_at(line, col, false);
+        self.undo.clear();
+        self.redo.clear();
+        self.saved_at = Some(0);
+        self.version += 1;
+        if let Some(track) = &mut self.tracked {
+            track.range = Some((0, track.before.len_chars(), len));
+        }
+    }
+
+    pub fn from_recovery(reader: impl io::Read, path: Option<PathBuf>) -> io::Result<Self> {
+        Ok(Self {
+            rope: Rope::from_reader(reader)?,
+            path,
+            saved_at: None,
+            ..Self::from_str("")
+        })
+    }
+
+    pub fn apply_recovery(&mut self, recovered: Self) {
+        self.reload(recovered);
+        self.saved_at = None;
+    }
+
     pub fn version(&self) -> u64 {
         self.version
     }

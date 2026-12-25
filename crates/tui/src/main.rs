@@ -1,10 +1,12 @@
 mod config;
+mod disk;
 mod draw;
 mod git;
 mod highlight;
 mod keys;
 mod lsp;
 mod overlay;
+mod recovery;
 mod session;
 mod width;
 
@@ -18,14 +20,14 @@ use ratatui::{
     crossterm::{
         execute,
         event::{
-            self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+            self, DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste, EnableFocusChange, EnableMouseCapture,
             Event, MouseEventKind,
         },
     },
     layout::Rect,
 };
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     fs, io,
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
@@ -38,6 +40,11 @@ static NEXT_DOC: AtomicU64 = AtomicU64::new(1);
 struct Doc {
     id: u64,
     buf: Buffer,
+    saving: bool,
+    checking: bool,
+    recovery_source: Option<PathBuf>,
+    backup_version: Option<u64>,
+    backing_up: bool,
     sx: usize, // first visible column
     sy: usize, // first visible line
     hl: Option<highlight::Lines>,
@@ -59,7 +66,7 @@ impl Doc {
     fn new(buf: Buffer) -> Self {
         let id = NEXT_DOC.fetch_add(1, Ordering::Relaxed);
         let now = Instant::now();
-        Self { id, buf, sx: 0, sy: 0, hl: None, hl_sent: None, hl_done: None, marks: HashMap::new(), git_stale: true, git_version: 0, git_edit: now, git_working: false, lsp_opened: false, lsp_sent: None, lsp_seen: 0, lsp_edit: now, diags: vec![] }
+        Self { id, buf, saving: false, checking: false, recovery_source: None, backup_version: None, backing_up: false, sx: 0, sy: 0, hl: None, hl_sent: None, hl_done: None, marks: HashMap::new(), git_stale: true, git_version: 0, git_edit: now, git_working: false, lsp_opened: false, lsp_sent: None, lsp_seen: 0, lsp_edit: now, diags: vec![] }
     }
     fn lang(&self) -> Option<Lang> {
         self.buf.path.as_deref().and_then(lang_for_path)
@@ -126,6 +133,13 @@ struct App {
     focus: Focus,
     msg: String,
     confirm: bool, // a destructive key waits for a second press
+    save_confirm: Option<(u64, Option<zen_core::storage::Revision>)>,
+    disk: Option<disk::Worker>,
+    disk_pending: usize,
+    checked_doc: Option<u64>,
+    recoveries: VecDeque<recovery::Entry>,
+    restoring: bool,
+    next_backup: Instant,
     quit: bool,
     clip: String, // internal clipboard. The system clipboard is the fallback for paste only.
     plugins: zen_plugin::Host,
@@ -164,6 +178,13 @@ impl App {
             focus: Focus::Editor,
             msg: String::new(),
             confirm: false,
+            save_confirm: None,
+            disk: None,
+            disk_pending: 0,
+            checked_doc: None,
+            recoveries: VecDeque::new(),
+            restoring: false,
+            next_backup: Instant::now(),
             quit: false,
             clip: String::new(),
             plugins: zen_plugin::Host::new(),
@@ -229,8 +250,8 @@ impl App {
     }
 
     /// What the plugins can see of the active file.
-    fn snapshot(&self) -> zen_plugin::Snapshot {
-        let d = &self.docs[self.active];
+    fn snapshot(&self, i: usize) -> zen_plugin::Snapshot {
+        let d = &self.docs[i];
         let (line, col) = d.buf.line_col();
         zen_plugin::Snapshot {
             text: d.buf.text(),
@@ -242,32 +263,38 @@ impl App {
     }
 
     /// Do what a plugin asked for.
-    fn apply(&mut self, actions: Vec<zen_plugin::Action>) {
+    fn apply(&mut self, i: usize, actions: Vec<zen_plugin::Action>) {
         for a in actions {
             match a {
-                zen_plugin::Action::Insert(text) => self.doc().buf.paste(&text),
+                zen_plugin::Action::Insert(text) => self.docs[i].buf.paste(&text),
                 zen_plugin::Action::Notify(text) => self.msg = text,
             }
         }
-        self.follow_cursor();
+        if i == self.active {
+            self.follow_cursor();
+        }
     }
 
     fn run_plugin(&mut self, name: &str) {
         self.focus = Focus::Editor;
-        let snap = self.snapshot();
+        let snap = self.snapshot(self.active);
         match self.plugins.run(name, &snap) {
-            Ok(actions) => self.apply(actions),
+            Ok(actions) => self.apply(self.active, actions),
             Err(e) => self.msg = format!("plugin error: {e}"),
         }
     }
 
     fn fire(&mut self, event: &str) {
+        self.fire_at(self.active, event);
+    }
+
+    fn fire_at(&mut self, i: usize, event: &str) {
         if !self.plugins.has_hook(event) {
             return;
         }
-        let snap = self.snapshot();
+        let snap = self.snapshot(i);
         let actions = self.plugins.fire(event, &snap, snap.path.as_deref());
-        self.apply(actions);
+        self.apply(i, actions);
     }
 
     fn load_plugins(&mut self) {
@@ -348,12 +375,17 @@ impl App {
     }
 
     fn close_tab(&mut self, i: usize, armed: bool) {
+        if self.docs[i].saving {
+            self.msg = "Save in progress.".into();
+            return;
+        }
         if self.docs[i].buf.is_dirty() && !armed {
             self.msg = "Unsaved changes. Press again to close.".into();
             self.confirm = true;
             return;
         }
-        self.docs.remove(i);
+        let closed = self.docs.remove(i);
+        self.remove_backup(closed.id, closed.recovery_source);
         if self.docs.is_empty() {
             self.docs.push(Doc::new(Buffer::from_str("")));
         }
@@ -439,13 +471,13 @@ impl App {
         for (name, e) in events {
             self.on_lsp_event(name, e);
         }
-        self.sync_active(false);
+        self.sync_doc(self.active, false);
     }
 
     /// Send the text of the active file to its server. It waits 150 ms after the last edit,
     /// unless `now` is set.
-    fn sync_active(&mut self, now: bool) {
-        let d = &mut self.docs[self.active];
+    fn sync_doc(&mut self, i: usize, now: bool) {
+        let d = &mut self.docs[i];
         let version = d.buf.version();
         if d.lsp_seen != version {
             d.lsp_seen = version;
@@ -476,9 +508,9 @@ impl App {
         }
     }
 
-    fn lsp_saved(&mut self) {
-        self.sync_active(true);
-        let d = &self.docs[self.active];
+    fn lsp_saved(&mut self, i: usize) {
+        self.sync_doc(i, true);
+        let d = &self.docs[i];
         if let (Some(lang), Some(path)) = (d.lang(), lsp_path(d))
             && let Some(lsp::State::Running(c)) = self.servers.get_mut(lang.name())
                 && c.is_ready() && d.lsp_opened {
@@ -526,7 +558,7 @@ impl App {
     }
 
     fn lsp_request(&mut self, req: Req) {
-        self.sync_active(true);
+        self.sync_doc(self.active, true);
         let d = &self.docs[self.active];
         let (Some(lang), Some(path)) = (d.lang(), lsp_path(d)) else {
             self.msg = "No language server for this file.".into();
@@ -580,6 +612,7 @@ impl App {
 
     /// Collect the new highlights. Ask the worker for the active tab if its text changed.
     fn tick(&mut self) {
+        self.tick_disk();
         self.tick_lsp();
         for done in self.worker.results() {
             if let Some(d) = self.docs.iter_mut().find(|d| d.id == done.doc)
@@ -658,11 +691,12 @@ impl App {
             let doc = &self.docs[p.doc];
             doc.git_stale && doc.buf.path.is_some()
         });
-        if sync_pending || marks_pending || self.req.is_some() || self.git_pending > 0 {
+        if sync_pending || marks_pending || self.req.is_some() || self.git_pending > 0 || self.disk_pending > 0 {
             return Some(Duration::from_millis(30));
         }
         // A server can send problems at any time.
-        self.servers.values().any(|s| matches!(s, lsp::State::Running(_))).then_some(Duration::from_millis(100))
+        let lsp = self.servers.values().any(|s| matches!(s, lsp::State::Running(_))).then_some(Duration::from_millis(100));
+        lsp.into_iter().chain(self.backup_delay()).min()
     }
 }
 
@@ -674,6 +708,8 @@ fn lsp_path(d: &Doc) -> Option<PathBuf> {
 fn run(term: &mut DefaultTerminal, app: &mut App) -> io::Result<()> {
     // The first frame comes before git, the language server and the highlighter start.
     term.draw(|f| app.draw(f))?;
+    app.disk = Some(disk::Worker::start(&app.root));
+    app.disk_pending += 1;
     app.load_plugins();
     while !app.quit {
         app.tick();
@@ -690,6 +726,7 @@ fn run(term: &mut DefaultTerminal, app: &mut App) -> io::Result<()> {
                 Event::Key(k) => app.on_key(k),
                 Event::Paste(text) => app.paste(&text),
                 Event::Mouse(m) => app.on_mouse(m),
+                Event::FocusGained => app.check_on_focus(),
                 _ => {}
             }
             break;
@@ -725,12 +762,16 @@ fn main() -> io::Result<()> {
         app.msg = w.clone();
     }
     let mut term = ratatui::init();
-    execute!(io::stdout(), EnableMouseCapture, EnableBracketedPaste)?;
+    execute!(io::stdout(), EnableMouseCapture, EnableBracketedPaste, EnableFocusChange)?;
     let res = run(&mut term, &mut app);
-    let _ = execute!(io::stdout(), DisableMouseCapture, DisableBracketedPaste);
+    let _ = execute!(io::stdout(), DisableMouseCapture, DisableBracketedPaste, DisableFocusChange);
     ratatui::restore();
     if remember {
         app.session().save(&cwd);
+    }
+    if res.is_ok() && app.quit && let Some(disk) = app.disk.take() {
+        let sources = app.docs.into_iter().filter_map(|doc| doc.recovery_source).collect();
+        disk.finish(sources);
     }
     res
 }

@@ -53,6 +53,7 @@ def session(files, keys, cwd=WORK, env=None, noargs=False, crash=False, save_lim
     return out
 
 import re
+from pathlib import Path
 def plain(b):
     b = re.sub(rb'\x1b\[[0-9;]*[CH]', b' ', b)
     b = re.sub(rb'\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07', b'', b)
@@ -259,6 +260,40 @@ original = b"intact\n"
 out = session({"test.txt": original}, [b"X" * 24, SAVE], cwd=H, env=henv, save_limit=16)
 check("Atomic save: a short write leaves the original intact", read_test(), original)
 check("Atomic save: report the write error", b"failed:" in plain(out), True)
+
+def change_on_disk():
+    with open(file, "wb") as target:
+        target.write(b"external\n")
+
+out = session({"test.txt": "old\n"}, [change_on_disk, b"\x1b[I", 0.6], cwd=H, env=henv)
+check("External changes: reload a clean tab on focus", b"external" in plain(out), True)
+out = session({"test.txt": "old\n"}, [b"X", change_on_disk, SAVE], cwd=H, env=henv)
+check("External changes: first save protects the disk copy", read_test(), b"external\n")
+session({"test.txt": "old\n"}, [b"X", change_on_disk, SAVE, SAVE], cwd=H, env=henv)
+check("External changes: second save confirms the overwrite", read_test(), b"Xold\n")
+def change_again():
+    with open(file, "wb") as target:
+        target.write(b"newer\n")
+session({"test.txt": "old\n"}, [b"X", change_on_disk, SAVE, change_again, SAVE], cwd=H, env=henv)
+check("External changes: check the disk again on confirmation", read_test(), b"newer\n")
+
+session({"test.txt": "old\n"}, [b"X", 2], cwd=H, env=henv, crash=True)
+def recovery_copies():
+    return list((Path(henv["XDG_STATE_HOME"]) / "zen" / "recovery").glob("*/*/[0-9]*"))
+
+copies = recovery_copies()
+check("Recovery: only the owner can access the copy",
+      len(copies) == 1 and copies[0].stat().st_mode & 0o777 == 0o600
+      and copies[0].parent.stat().st_mode & 0o777 == 0o700, True)
+out = session({"test.txt": "old\n"}, [ESC], cwd=H, env=henv)
+check("Recovery: offer unsaved text after a crash", b"Recover" in plain(out), True)
+session({"test.txt": "old\n"}, [ENTER, 0.4, SAVE, SAVE], cwd=H, env=henv)
+check("Recovery: restore the unsaved text", read_test(), b"Xold\n")
+out = session({"test.txt": "old\n"}, [ESC], cwd=H, env=henv)
+check("Recovery: saving removes the recovery copy", not recovery_copies() and b"Recover unsaved" not in plain(out), True)
+session({"test.txt": "old\n"}, [b"X", 2], cwd=H, env=henv)
+out = session({"test.txt": "old\n"}, [ESC], cwd=H, env=henv)
+check("Recovery: normal quit removes the recovery copy", not recovery_copies() and b"Recover unsaved" not in plain(out), True)
 
 out = session({"test.txt": b"\xff\n"}, [b"X", SAVE], cwd=H, env=henv)
 check("File edges: report invalid UTF-8", b"Cannot open" in plain(out), True)

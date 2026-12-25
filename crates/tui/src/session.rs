@@ -73,7 +73,7 @@ pub fn state_dir() -> Option<PathBuf> {
     Some(base.join("zen"))
 }
 
-fn file_name(cwd: &Path) -> String {
+pub(super) fn file_name(cwd: &Path) -> String {
     let mut h = DefaultHasher::new();
     cwd.hash(&mut h);
     let name = cwd.file_name().map_or("root".into(), |n| n.to_string_lossy().into_owned());

@@ -18,8 +18,8 @@ Rules for all phases:
 - [x] Split the editor window into modules for overlays, drawing and key handling.
 - [x] Add a cursor for each pane, Git marks that follow edits and find across line breaks.
 - [x] Send text ranges to language servers that support incremental sync.
-
 - [x] Use screen columns for tabs and wide text. Keep CRLF line endings during edits.
+- [x] Save files atomically, detect changes on disk, and offer unsaved text after a crash.
 
 ## Ideas for next
 

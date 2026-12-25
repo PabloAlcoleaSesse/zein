@@ -111,6 +111,7 @@ pub(super) enum Overlay {
     Search(SearchBar),
     Info(Vec<String>),
     Complete(Completions),
+    Recovery,
 }
 
 impl App {
@@ -168,6 +169,16 @@ impl App {
     pub(super) fn overlay_key(&mut self, k: KeyEvent) {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         let alt = k.modifiers.contains(KeyModifiers::ALT);
+        if matches!(self.overlay, Some(Overlay::Recovery)) {
+            match k.code {
+                KeyCode::Enter => self.choose_recovery(true),
+                KeyCode::Delete => self.choose_recovery(false),
+                KeyCode::Esc => self.recoveries.clear(),
+                _ => return,
+            }
+            self.overlay = None;
+            return;
+        }
         if ctrl && k.code == KeyCode::Char('v') && matches!(self.overlay, Some(Overlay::Find(_))) {
             return self.paste(&self.clip.clone());
         }
@@ -304,11 +315,12 @@ impl App {
                     self.find_step(forward);
                 }
             }
-            None => {}
+            Some(Overlay::Recovery) | None => {}
         }
     }
 
     pub(super) fn paste(&mut self, text: &str) {
+        self.save_confirm = None;
         let line = text.lines().next().unwrap_or("");
         match &mut self.overlay {
             Some(Overlay::Palette(p) | Overlay::Files(p)) => {
@@ -329,7 +341,7 @@ impl App {
                 sb.query.push_str(line);
                 return;
             }
-            Some(Overlay::Info(_) | Overlay::Complete(_)) => return,
+            Some(Overlay::Info(_) | Overlay::Complete(_) | Overlay::Recovery) => return,
             Some(Overlay::Goto(_)) => return,
             None => {}
         }
@@ -344,6 +356,17 @@ impl App {
         let bar = Style::new().bg(t.bar_bg);
         let dim = Style::new().fg(t.gutter);
         match &self.overlay {
+            Some(Overlay::Recovery) => {
+                let area = f.area();
+                let w = area.width.min(72);
+                let rect = Rect::new(area.x + (area.width - w) / 2, area.y, w, area.height.min(5));
+                let block = Block::bordered().title(" Recover unsaved text ").border_style(Style::new().fg(t.accent)).style(Style::new().bg(t.popup_bg));
+                let name = self.recoveries.front().and_then(|entry| entry.path.as_deref())
+                    .map_or_else(|| "untitled".into(), |path| path.display().to_string());
+                f.render_widget(Clear, rect);
+                let lines = vec![Line::raw(name), Line::raw("Enter: recover  Delete: discard  Esc: keep for later")];
+                f.render_widget(Paragraph::new(lines).block(block), rect);
+            }
             Some(Overlay::Palette(p) | Overlay::Files(p)) => {
                 let area = f.area();
                 let w = area.width.min(90);

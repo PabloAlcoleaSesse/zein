@@ -2052,6 +2052,7 @@ version = "0.1.0"
 dependencies = [
  "ratatui",
  "similar",
+ "tempfile",
  "unicode-segmentation",
  "unicode-width",
  "zen-core",

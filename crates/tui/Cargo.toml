@@ -14,5 +14,6 @@ zen-syntax.workspace = true
 zen-lsp.workspace = true
 zen-plugin.workspace = true
 similar = "2.7"
+tempfile = "3"
 unicode-segmentation = "1"
 unicode-width = "0.2"

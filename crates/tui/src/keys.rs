@@ -158,11 +158,15 @@ impl App {
         let shift = k.modifiers.contains(KeyModifiers::SHIFT);
         let armed = std::mem::take(&mut self.confirm);
         self.msg.clear();
+        let command = key_cmd(&k);
+        if command != Some(Cmd::Save) {
+            self.save_confirm = None;
+        }
 
         if self.overlay.is_some() {
             return self.overlay_key(k);
         }
-        if let Some(cmd) = key_cmd(&k) {
+        if let Some(cmd) = command {
             if !(cmd.is_editor() && self.focus == Focus::Sidebar) {
                 self.run(cmd, armed);
             }
@@ -209,28 +213,24 @@ impl App {
 
     /// Run a command. `armed` is true if the user pressed the same key twice (quit, close tab).
     pub(super) fn run(&mut self, cmd: Cmd, armed: bool) {
+        if cmd != Cmd::Save {
+            self.save_confirm = None;
+        }
         if cmd.is_editor() {
             self.focus = Focus::Editor;
         }
         match cmd {
             Cmd::Quit => {
-                if self.docs.iter().any(|d| d.buf.is_dirty()) && !armed {
+                if self.docs.iter().any(|d| d.saving) {
+                    self.msg = "Save in progress.".into();
+                } else if self.docs.iter().any(|d| d.buf.is_dirty()) && !armed {
                     self.msg = "Unsaved changes. Press Ctrl+Q again to quit.".into();
                     self.confirm = true;
                 } else {
                     self.quit = true;
                 }
             }
-            Cmd::Save => match self.doc().buf.save() {
-                Ok(()) => {
-                    self.msg = "Saved.".into();
-                    self.doc().git_stale = true;
-                    self.git_stale = true;
-                    self.lsp_saved();
-                    self.fire("save");
-                }
-                Err(e) => self.msg = format!("Save failed: {e}"),
-            },
+            Cmd::Save => self.request_save(),
             Cmd::Copy | Cmd::Cut => {
                 if let Some(text) = self.doc().buf.selected_text() {
                     copy_to_terminal(&text);
@@ -337,6 +337,7 @@ impl App {
         }
         let (x, y) = (m.column, m.row);
         let armed = std::mem::take(&mut self.confirm);
+        self.save_confirm = None;
         match m.kind {
             MouseEventKind::Down(MouseButton::Left) => {
                 if y == 0 {
