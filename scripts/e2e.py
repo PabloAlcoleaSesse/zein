@@ -106,7 +106,7 @@ open(os.path.join(subprocess_dir, "zzz_target.txt"), "w").write("target\n")
 session({"first.txt": "first\n"}, [CTRL("p"), b"zzz", ENTER, 1, b"Q", SAVE], cwd=subprocess_dir, env=picker_env)
 check("Ctrl+P accepts the query before the file list is ready", open(os.path.join(subprocess_dir, "zzz_target.txt")).read(), "Qtarget\n")
 KW = b"38;2;198;120;221"
-o = session({"h.rs": "fn main() {}\n"}, [])
+o = session({"h.rs": "fn main() {}\n"}, [1.5])
 check("Rust keywords are coloured", KW in o, True)
 o = session({"large.rs": "fn main() {}\n" + "// padding for a large source file\n" * 32000}, [1.5])
 check("Large Rust files have syntax colours", KW in o, True)
