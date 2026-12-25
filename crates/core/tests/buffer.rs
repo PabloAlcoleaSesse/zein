@@ -1,5 +1,66 @@
 use zen_core::Buffer;
 
+#[cfg(unix)]
+#[test]
+fn save_replaces_the_target_atomically_and_preserves_its_link_and_mode() {
+    use std::{
+        fs,
+        io::Read,
+        os::unix::fs::{PermissionsExt, symlink},
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("target.txt");
+    let link = dir.path().join("link.txt");
+    fs::write(&target, "old").unwrap();
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o640)).unwrap();
+    symlink("target.txt", &link).unwrap();
+    let mut previous = fs::File::open(&target).unwrap();
+    let mut buffer = Buffer::open(&link).unwrap();
+    buffer.select_all();
+    buffer.paste("new");
+    buffer.save().unwrap();
+    assert_eq!(fs::read_to_string(&target).unwrap(), "new");
+    assert_eq!(
+        fs::read_link(&link).unwrap(),
+        std::path::Path::new("target.txt")
+    );
+    assert_eq!(
+        fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+        0o640
+    );
+    let mut old = String::new();
+    previous.read_to_string(&mut old).unwrap();
+    assert_eq!(old, "old");
+}
+
+#[test]
+fn enter_keeps_crlf_endings() {
+    let mut buffer = Buffer::from_str("abc\r\ndef\r\n");
+    buffer.end();
+    buffer.insert_newline("    ");
+    assert_eq!(buffer.text(), "abc\r\n\r\ndef\r\n");
+}
+
+#[test]
+fn line_edits_and_movement_keep_crlf_pairs() {
+    let mut buffer = Buffer::from_str("abc\r\ndef\r\nlast");
+    buffer.select(0, 8);
+    buffer.indent_lines(" ");
+    assert_eq!(buffer.text(), " abc\r\n def\r\nlast");
+    buffer.undo();
+    buffer.set_cursor_at(0, 3, false);
+    buffer.right(false);
+    assert_eq!(buffer.line_col(), (1, 0));
+    buffer.backspace();
+    assert_eq!(buffer.text(), "abcdef\r\nlast");
+    buffer.undo();
+    buffer.move_lines_up();
+    assert_eq!(buffer.text(), "def\r\nabc\r\nlast");
+    buffer.duplicate_lines();
+    assert_eq!(buffer.text(), "def\r\ndef\r\nabc\r\nlast");
+}
+
 #[test]
 fn find_and_replace_across_line_breaks() {
     let original = "éA\nβ\nA\nβ\n";

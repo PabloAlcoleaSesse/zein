@@ -71,6 +71,7 @@ Some commands have no key. Find them in the palette: Switch theme, Open the tuto
 - **Git:** gutter marks show added, changed and removed lines, including unsaved edits. The sidebar shows the saved Git status.
 - **Panes:** each pane has its own cursor and selection, even when two panes show the same file.
 - **Session:** `zen` without file names opens the files of the last session in the same folder, with the cursor and scroll position.
+- **File safety:** saves replace the file atomically and keep its permission bits. For a symbolic link, Zen saves its target.
 - **Plugins:** Lua files add commands and react to events. See [docs/PLUGINS.md](docs/PLUGINS.md).
 - **Config:** tab size, theme, colours and language servers. See [docs/CONFIG.md](docs/CONFIG.md).
 

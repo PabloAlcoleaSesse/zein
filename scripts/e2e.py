@@ -5,18 +5,22 @@ Run: python3 -I scripts/e2e.py "$PWD/target/release/zen"
 It needs python3 and git. The LSP checks also need go and gopls. Each check starts the editor,
 sends keys, quits, and then reads the files that the editor saved or the text that it drew.
 """
-import os, pty, sys, time, select, struct, fcntl, termios, shutil, tempfile
+import os, pty, resource, signal, sys, time, select, struct, fcntl, termios, shutil, tempfile
 
 ZEN = os.path.abspath(sys.argv[1])
 WORK = tempfile.mkdtemp(prefix="zen-e2e-")
 
-def session(files, keys, cwd=WORK, env=None, noargs=False):
+def session(files, keys, cwd=WORK, env=None, noargs=False, crash=False, save_limit=None):
     for n, c in files.items():
-        open(os.path.join(cwd, n), "w").write(c)
+        with open(os.path.join(cwd, n), "wb") as file:
+            file.write(c if isinstance(c, bytes) else c.encode())
     pid, fd = pty.fork()
     if pid == 0:
         os.chdir(cwd)
         os.environ.update(env or {})
+        if save_limit is not None:
+            signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+            resource.setrlimit(resource.RLIMIT_FSIZE, (save_limit, save_limit))
         os.execv(ZEN, [ZEN] + ([] if noargs else list(files)[:1]))
     fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0))
     out = b""
@@ -30,14 +34,22 @@ def session(files, keys, cwd=WORK, env=None, noargs=False):
                 except OSError: return
     pump(0.4)
     for k in keys:
+        if callable(k):
+            k()
+            continue
         if isinstance(k, (int, float)):
             pump(k)
             continue
         os.write(fd, k if isinstance(k, bytes) else k.encode())
         pump()
-    os.write(fd, b"\x11\x11"); pump(0.2)
-    try: os.waitpid(pid, os.WNOHANG)
-    except Exception: pass
+    if crash:
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+    else:
+        os.write(fd, b"\x11\x11"); pump(0.2)
+        try: os.waitpid(pid, os.WNOHANG)
+        except ChildProcessError: pass
+    os.close(fd)
     return out
 
 import re
@@ -224,6 +236,49 @@ o = session({"t.txt": "hello"}, [], cwd=PL, env=penv)
 check("plugin: a broken plugin gives a message", b"bad.lua" in plain(o), True)
 session({"startup.txt": "hello"}, [SAVE], cwd=PL, env=penv)
 check("plugin: the open hook runs on startup files", open(os.path.join(PL, "startup.txt")).read(), "opened: hello")
+# File safety and display checks.
+H = os.path.join(WORK, "harden")
+os.makedirs(os.path.join(H, "cfg", "zen"))
+open(os.path.join(H, "cfg", "zen", "config.toml"), "w").write("sidebar = false\n")
+henv = {"XDG_CONFIG_HOME": os.path.join(H, "cfg"), "XDG_STATE_HOME": os.path.join(H, "state")}
+file = os.path.join(H, "test.txt")
+def read_test():
+    with open(file, "rb") as source:
+        return source.read()
+
+original = b"intact\n"
+out = session({"test.txt": original}, [b"X" * 24, SAVE], cwd=H, env=henv, save_limit=16)
+check("Atomic save: a short write leaves the original intact", read_test(), original)
+check("Atomic save: report the write error", b"failed:" in plain(out), True)
+
+out = session({"test.txt": b"\xff\n"}, [b"X", SAVE], cwd=H, env=henv)
+check("File edges: report invalid UTF-8", b"Cannot open" in plain(out), True)
+check("File edges: preserve invalid bytes", read_test(), b"\xff\n")
+
+open(file, "wb").write(b"read only")
+os.chmod(file, 0o444)
+# Pass the existing file as an argument without rewriting it.
+session({"other.txt": ""}, [CTRL("p"), b"test.txt", ENTER, b"X", SAVE], cwd=H, env=henv)
+check("File edges: do not overwrite read-only files", read_test(), b"read only")
+os.chmod(file, 0o644)
+
+target = os.path.join(H, "target.txt")
+open(target, "wb").write(b"original")
+os.symlink("target.txt", os.path.join(H, "link.txt"))
+session({"link.txt": "original"}, [b"X", SAVE], cwd=H, env=henv)
+check("File edges: save through a symlink", os.path.islink(os.path.join(H, "link.txt")) and open(target, "rb").read() == b"Xoriginal", True)
+
+session({"test.txt": b"abc\r\ndef\r\n"}, [b"\x1b[F", ENTER, SAVE], cwd=H, env=henv)
+check("File edges: Enter keeps CRLF", read_test(), b"abc\r\n\r\ndef\r\n")
+session({"test.txt": b"abc"}, [b"X", SAVE], cwd=H, env=henv)
+check("File edges: save without adding a final newline", read_test(), b"Xabc")
+
+large = b"large-file-start\n" + b"0123456789" * 7 + b"\n"
+out = session({"large.txt": large + (b"0123456789" * 7 + b"\n") * 1_408_450}, [b"X", SAVE], cwd=H, env=henv)
+with open(os.path.join(H, "large.txt"), "rb") as source:
+    check("File edges: edit and save 100 MB in the editor",
+          source.read(18) == b"Xlarge-file-start\n" and os.fstat(source.fileno()).st_size > 100_000_000, True)
+
 print("hints on screen:", b"Ctrl+K commands" in session({"a.txt": "a\n"}, []))
 print("FAILED" if fails else "ALL PASSED")
 sys.exit(1 if fails else 0)

@@ -333,7 +333,7 @@ impl App {
             None => {}
         }
         if self.focus == Focus::Editor && !text.is_empty() {
-            self.doc().buf.paste(&text.replace("\r\n", "\n").replace('\r', "\n"));
+            self.doc().buf.paste(text);
             self.follow_cursor();
         }
     }

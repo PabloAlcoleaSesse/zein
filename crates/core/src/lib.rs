@@ -3,14 +3,16 @@
 
 pub mod fuzzy;
 pub mod search;
+pub mod storage;
 
 pub use ropey::Rope as Text;
-use ropey::Rope;
+use ropey::{Rope, RopeSlice};
 use std::{
-    fs::{self, File},
-    io::{self, BufWriter},
+    fs::File,
+    io,
     path::{Path, PathBuf},
 };
+use storage::{Revision, SaveOutcome};
 
 struct Splice {
     at: usize,
@@ -83,6 +85,7 @@ fn class(c: char) -> Class {
 pub struct Buffer {
     rope: Rope,
     pub path: Option<PathBuf>,
+    revision: Option<Revision>,
     cursor: usize,
     anchor: Option<usize>,
     goal_col: usize,
@@ -105,6 +108,7 @@ impl Buffer {
         Self {
             rope: Rope::from_str(s),
             path: None,
+            revision: None,
             cursor: 0,
             anchor: None,
             goal_col: 0,
@@ -122,10 +126,14 @@ impl Buffer {
     /// Open a file. A missing file gives an empty buffer that saves to `path`.
     pub fn open(path: &Path) -> io::Result<Self> {
         let mut b = match File::open(path) {
-            Ok(f) => Self {
-                rope: Rope::from_reader(io::BufReader::new(f))?,
-                ..Self::from_str("")
-            },
+            Ok(f) => {
+                let revision = Some(Revision::from_metadata(f.metadata()?));
+                Self {
+                    rope: Rope::from_reader(io::BufReader::new(f))?,
+                    revision,
+                    ..Self::from_str("")
+                }
+            }
             Err(e) if e.kind() == io::ErrorKind::NotFound => Self::from_str(""),
             Err(e) => return Err(e),
         };
@@ -137,13 +145,28 @@ impl Buffer {
         let path = self.path.as_ref().ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidInput, "buffer has no file name")
         })?;
-        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-            fs::create_dir_all(dir)?;
+        match storage::save_text(path, &self.rope, self.revision)? {
+            SaveOutcome::Saved(revision) => {
+                self.mark_saved(revision, self.version);
+                Ok(())
+            }
+            SaveOutcome::Changed(_) => Err(io::Error::other("file changed on disk")),
         }
-        self.rope.write_to(BufWriter::new(File::create(path)?))?;
-        self.saved_at = Some(self.undo.len());
+    }
+
+    pub fn revision(&self) -> Option<Revision> {
+        self.revision
+    }
+
+    pub fn save_snapshot(&mut self) -> Text {
         self.group_open = false;
-        Ok(())
+        self.snapshot()
+    }
+
+    pub fn mark_saved(&mut self, revision: Revision, version: u64) {
+        self.revision = Some(revision);
+        self.saved_at = (version == self.version).then_some(self.undo.len());
+        self.group_open = false;
     }
 
     pub fn version(&self) -> u64 {
@@ -205,12 +228,52 @@ impl Buffer {
         self.rope.line_to_char(line)
     }
     pub fn line_text(&self, line: usize) -> String {
-        let mut s = self.rope.line(line).to_string();
-        s.truncate(s.trim_end_matches(['\n', '\r']).len());
-        s
+        let mut text = self.rope.line(line).to_string();
+        text.truncate(text.trim_end_matches(['\n', '\r']).len());
+        text
     }
     fn line_len(&self, line: usize) -> usize {
-        self.line_text(line).chars().count()
+        if line + 1 == self.line_count() {
+            return self.rope.len_chars() - self.line_start(line);
+        }
+        let slice = self.rope.line(line);
+        slice.len_chars() - Self::ending(slice).len()
+    }
+
+    fn line_ending(&self, line: usize) -> &'static str {
+        Self::ending(self.rope.line(line))
+    }
+
+    fn ending(slice: RopeSlice<'_>) -> &'static str {
+        let last = slice.len_chars().checked_sub(1);
+        match last.map(|i| slice.char(i)) {
+            Some('\n')
+                if last
+                    .and_then(|i| i.checked_sub(1))
+                    .is_some_and(|i| slice.char(i) == '\r') =>
+            {
+                "\r\n"
+            }
+            Some('\n') => "\n",
+            Some('\r') => "\r",
+            _ => "",
+        }
+    }
+
+    fn preferred_ending(&self, line: usize) -> &'static str {
+        let ending = self.line_ending(line);
+        if !ending.is_empty() {
+            return ending;
+        }
+        match line.checked_sub(1).map(|p| self.line_ending(p)) {
+            Some("\r\n") => "\r\n",
+            Some("\r") => "\r",
+            _ => "\n",
+        }
+    }
+
+    fn splits_crlf(&self, at: usize) -> bool {
+        at > 0 && self.char_at(at) == Some('\n') && self.char_at(at - 1) == Some('\r')
     }
 
     /// Cursor position as a char index.
@@ -297,7 +360,18 @@ impl Buffer {
     /// Insert pasted text as its own undo step.
     pub fn paste(&mut self, s: &str) {
         self.group_open = false;
-        self.insert_str(s);
+        if s.contains(['\r', '\n']) {
+            let at = self.selection().map_or(self.cursor, |(start, _)| start);
+            let ending = self.preferred_ending(self.rope.char_to_line(at));
+            let text = s.replace("\r\n", "\n").replace('\r', "\n");
+            if ending == "\n" {
+                self.insert_str(&text);
+            } else {
+                self.insert_str(&text.replace('\n', ending));
+            }
+        } else {
+            self.insert_str(s);
+        }
         self.group_open = false;
     }
 
@@ -313,7 +387,12 @@ impl Buffer {
                 let c = self.cursor;
                 let pair = closing(self.rope.char(c - 1))
                     .is_some_and(|close| self.char_at(c) == Some(close));
-                self.replace_range(c - 1, c + usize::from(pair), "");
+                let prev = c - 1;
+                self.replace_range(
+                    prev - usize::from(self.splits_crlf(prev)),
+                    c + usize::from(pair),
+                    "",
+                );
             }
             None => {}
         }
@@ -377,9 +456,10 @@ impl Buffer {
             .filter(|&c| closing(c).is_some() && c != '"');
         let extra = if opener.is_some() { unit } else { "" };
         let between = opener.is_some_and(|o| self.char_at(end) == closing(o));
-        let head = format!("\n{indent}{extra}");
+        let ending = self.preferred_ending(line);
+        let head = format!("{ending}{indent}{extra}");
         let ins = if between {
-            format!("{head}\n{indent}")
+            format!("{head}{ending}{indent}")
         } else {
             head.clone()
         };
@@ -394,7 +474,8 @@ impl Buffer {
         match self.selection() {
             Some((s, e)) => self.replace_range(s, e, ""),
             None if self.cursor < self.rope.len_chars() => {
-                self.replace_range(self.cursor, self.cursor + 1, "")
+                let next = self.cursor + 1;
+                self.replace_range(self.cursor, next + usize::from(self.splits_crlf(next)), "")
             }
             None => {}
         }
@@ -443,10 +524,11 @@ impl Buffer {
         let (l0, l1) = self.touched_lines();
         let (a, b) = (self.line_start(l0), self.line_end(l1));
         let block = self.rope.slice(a..b).to_string();
-        let shift = block.chars().count() + 1;
+        let ending = self.preferred_ending(l1);
+        let shift = block.chars().count() + ending.len();
         let (c, an) = (self.cursor, self.anchor);
         self.group_open = false;
-        self.replace_range(b, b, &format!("\n{block}"));
+        self.replace_range(b, b, &format!("{ending}{block}"));
         self.finish_edit(c + shift, an.map(|x| x + shift));
     }
 
@@ -460,13 +542,15 @@ impl Buffer {
             self.line_start(l0),
             self.line_end(l1),
         );
-        let prev = self.rope.slice(p0..a - 1).to_string();
+        let prev_end = self.line_end(l0 - 1);
+        let ending = self.rope.slice(prev_end..a);
+        let prev = self.rope.slice(p0..prev_end).to_string();
         let block = self.rope.slice(a..b).to_string();
-        let shift = prev.chars().count() + 1;
+        let shift = a - p0;
         let (c, an) = (self.cursor, self.anchor);
         let map = |p: usize| if p <= b { p - shift } else { p };
         self.group_open = false;
-        self.replace_range(p0, b, &format!("{block}\n{prev}"));
+        self.replace_range(p0, b, &format!("{block}{ending}{prev}"));
         self.finish_edit(map(c), an.map(map));
     }
 
@@ -487,11 +571,12 @@ impl Buffer {
         );
         let block = self.rope.slice(a..b).to_string();
         let nxt = self.rope.slice(n0..n1).to_string();
-        let shift = nxt.chars().count() + 1;
+        let ending = self.rope.slice(b..n0);
+        let shift = nxt.chars().count() + n0 - b;
         let (c, an) = (self.cursor, self.anchor);
-        let map = |p: usize| if p <= b + 1 { p + shift } else { p };
+        let map = |p: usize| if p <= n0 { p + shift } else { p };
         self.group_open = false;
-        self.replace_range(a, n1, &format!("{nxt}\n{block}"));
+        self.replace_range(a, n1, &format!("{nxt}{ending}{block}"));
         self.finish_edit(map(c), an.map(map));
     }
 
@@ -520,11 +605,18 @@ impl Buffer {
         let (l0, l1) = self.touched_lines();
         let (a, b) = (self.line_start(l0), self.line_end(l1));
         let edits: Vec<(String, usize, usize)> = (l0..=l1).map(|l| f(&self.line_text(l))).collect();
-        let new: String = edits
-            .iter()
-            .map(|e| e.0.as_str())
-            .collect::<Vec<_>>()
-            .join("\n");
+        let mut new = String::new();
+        let mut offset = Vec::with_capacity(edits.len());
+        let mut chars = 0;
+        for (i, (text, _, _)) in edits.iter().enumerate() {
+            offset.push(chars);
+            new.push_str(text);
+            if l0 + i < l1 {
+                let ending = self.line_ending(l0 + i);
+                new.push_str(ending);
+                chars += text.chars().count() + ending.len();
+            }
+        }
         if new == self.rope.slice(a..b) {
             return;
         }
@@ -537,10 +629,7 @@ impl Buffer {
             if k > l1 {
                 return (p as isize + delta) as usize;
             }
-            let new_start: usize = edits[..k - l0]
-                .iter()
-                .map(|e| e.0.chars().count() + 1)
-                .sum();
+            let new_start = offset[k - l0];
             let (_, removed, added) = &edits[k - l0];
             let col = p - self.rope.line_to_char(k);
             a + new_start + col.saturating_sub(*removed) + added
@@ -858,10 +947,12 @@ impl Buffer {
     }
 
     pub fn left(&mut self, select: bool) {
-        self.move_h(self.cursor.saturating_sub(1), select);
+        let prev = self.cursor.saturating_sub(1);
+        self.move_h(prev - usize::from(self.splits_crlf(prev)), select);
     }
     pub fn right(&mut self, select: bool) {
-        self.move_h(self.cursor + 1, select);
+        let next = self.cursor + 1;
+        self.move_h(next + usize::from(self.splits_crlf(next)), select);
     }
     pub fn up(&mut self, select: bool) {
         let line = self.line_col().0;
