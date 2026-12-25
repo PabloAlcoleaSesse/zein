@@ -728,3 +728,88 @@ fn regex_replace_match_expands_groups_only_on_a_match() {
     assert!(!b.replace_match_regex(&re, "x")); // "key" alone is not a match
     assert_eq!(b.text(), "value=key rest");
 }
+
+#[test]
+fn select_next_selects_the_word_then_the_next_match() {
+    let mut b = buf("foo bar foo baz foo");
+    b.set_cursor_at(0, 1, false);
+    assert!(b.select_next());
+    assert_eq!(b.selection(), Some((0, 3)));
+    assert!(b.extra_selections().is_empty());
+    assert!(b.select_next());
+    assert_eq!(b.selection(), Some((8, 11)));
+    assert_eq!(b.extra_selections(), [(0, 3)]);
+    assert!(b.select_next());
+    assert_eq!(b.selection(), Some((16, 19)));
+    assert_eq!(b.extra_selections(), [(0, 3), (8, 11)]);
+    assert!(!b.select_next()); // every match is selected now
+}
+
+#[test]
+fn select_next_is_case_sensitive_and_wraps() {
+    let mut b = buf("Foo foo Foo");
+    b.select(8, 11);
+    assert!(b.select_next());
+    assert_eq!(b.selection(), Some((0, 3))); // wraps, and skips `foo`
+    assert_eq!(b.extra_selections(), [(8, 11)]);
+}
+
+#[test]
+fn select_next_with_no_word_does_nothing() {
+    let mut b = buf("a  b");
+    b.set_cursor_at(0, 2, false);
+    assert!(!b.select_next());
+    assert_eq!(b.selection(), None);
+}
+
+#[test]
+fn typing_edits_every_selection_as_one_undo_step() {
+    let mut b = buf("foo bar foo baz foo");
+    b.set_cursor_at(0, 1, false);
+    for _ in 0..3 {
+        b.select_next();
+    }
+    b.insert_str("x");
+    assert_eq!(b.text(), "x bar x baz x");
+    assert_eq!(b.cursor(), 13);
+    assert_eq!(b.extra_selections(), [(1, 1), (7, 7)]);
+    b.insert_str("y");
+    assert_eq!(b.text(), "xy bar xy baz xy");
+    b.undo();
+    assert_eq!(b.text(), "x bar x baz x");
+    b.undo();
+    assert_eq!(b.text(), "foo bar foo baz foo");
+    b.redo();
+    assert_eq!(b.text(), "x bar x baz x");
+}
+
+#[test]
+fn backspace_and_delete_work_at_every_cursor() {
+    let mut b = buf("ab ab ab");
+    b.set_cursor_at(0, 1, false);
+    for _ in 0..3 {
+        b.select_next();
+    }
+    b.insert_str("xy");
+    assert_eq!(b.text(), "xy xy xy");
+    b.backspace();
+    assert_eq!(b.text(), "x x x");
+    b.delete_forward(); // the carets are at the end of each `x`; the first two delete a space
+    assert_eq!(b.text(), "xxx");
+}
+
+#[test]
+fn another_edit_or_collapse_removes_the_extra_cursors() {
+    let mut b = buf("foo foo\nz");
+    b.set_cursor_at(0, 0, false);
+    b.select_next();
+    b.select_next();
+    assert_eq!(b.extra_selections().len(), 1);
+    b.collapse_cursors();
+    assert!(b.extra_selections().is_empty());
+    assert_eq!(b.selection(), Some((4, 7))); // the main selection stays
+    b.select(0, 3);
+    b.select_next();
+    b.move_lines_down(); // an edit that is not a multi-cursor edit
+    assert!(b.extra_selections().is_empty());
+}

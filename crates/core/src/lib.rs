@@ -42,6 +42,13 @@ pub fn regex(pattern: &str) -> Result<Regex, regex::Error> {
         .build()
 }
 
+#[derive(Clone, Copy)]
+enum MultiOp<'a> {
+    Insert(&'a str),
+    Backspace,
+    Delete,
+}
+
 enum EditText {
     Single(Splice),
     /// Each match has its own replacement (regular expression groups).
@@ -115,6 +122,8 @@ pub struct Buffer {
     goal_col: usize,
     cursor_id: Option<usize>,
     other_cursors: Vec<(usize, CursorState)>,
+    /// More selections, from `select_next`. Typing edits all of them. A caret has start == end.
+    extras: Vec<(usize, usize)>,
     undo: Vec<Edit>,
     redo: Vec<Edit>,
     /// Length of `undo` at the last save or load. `None` if that state is lost.
@@ -138,6 +147,7 @@ impl Buffer {
             goal_col: 0,
             cursor_id: Some(0),
             other_cursors: Vec::new(),
+            extras: Vec::new(),
             undo: Vec::new(),
             redo: Vec::new(),
             saved_at: Some(0),
@@ -407,9 +417,142 @@ impl Buffer {
         self.other_cursors.retain(|(key, _)| *key != id);
     }
 
+    // ----- several cursors -----
+
+    /// The selections that `select_next` added. The main selection is not in this list.
+    pub fn extra_selections(&self) -> &[(usize, usize)] {
+        &self.extras
+    }
+
+    /// Go back to one cursor. The main selection stays.
+    pub fn collapse_cursors(&mut self) {
+        self.extras.clear();
+    }
+
+    /// The word around `pos`, as a char range.
+    fn word_at(&self, pos: usize) -> Option<(usize, usize)> {
+        let word = |c: char| c.is_alphanumeric() || c == '_';
+        let (mut start, mut end) = (pos, pos);
+        while start > 0 && word(self.rope.char(start - 1)) {
+            start -= 1;
+        }
+        while end < self.rope.len_chars() && word(self.rope.char(end)) {
+            end += 1;
+        }
+        (start < end).then_some((start, end))
+    }
+
+    /// The first match of `needle` at `from` or after it, with a wrap. It matches case.
+    fn find_exact(&self, needle: &str, from: usize) -> Option<usize> {
+        let len = self.rope.len_chars();
+        let from = from.min(len);
+        let mut hit = None;
+        self.scan(needle, false, from, len, |p| {
+            hit = Some(p);
+            false
+        });
+        if hit.is_none() {
+            let upto = (from + needle.chars().count()).min(len);
+            self.scan(needle, false, 0, upto, |p| {
+                hit = Some(p);
+                false
+            });
+        }
+        hit
+    }
+
+    /// Without a selection, select the word at the cursor. With one, add the next match of the
+    /// selected text as a new selection. It returns false if there is nothing to add.
+    pub fn select_next(&mut self) -> bool {
+        let Some((start, end)) = self.selection() else {
+            let Some((s, e)) = self.word_at(self.cursor) else {
+                return false;
+            };
+            self.select(s, e);
+            return true;
+        };
+        let needle = self.rope.slice(start..end).to_string();
+        let from = self
+            .extras
+            .iter()
+            .map(|r| r.1)
+            .chain([end])
+            .max()
+            .unwrap_or(end);
+        let Some(at) = self.find_exact(&needle, from) else {
+            return false;
+        };
+        let found = (at, at + (end - start));
+        if found == (start, end) || self.extras.contains(&found) {
+            return false;
+        }
+        self.extras.push((start, end));
+        self.extras.sort_unstable();
+        self.select(found.0, found.1);
+        true
+    }
+
+    /// Apply one edit at the main selection and at all the extra ones, as one undo step.
+    fn multi_edit(&mut self, op: MultiOp) {
+        let main = self.selection().unwrap_or((self.cursor, self.cursor));
+        let mut all: Vec<((usize, usize), bool)> =
+            self.extras.drain(..).map(|r| (r, false)).collect();
+        all.push((main, true));
+        all.sort_unstable();
+        let len = self.rope.len_chars();
+        let inserted = match op {
+            MultiOp::Insert(text) => text,
+            _ => "",
+        };
+        let added = inserted.chars().count();
+        let (mut floor, mut shift) = (0, 0isize);
+        let (mut matches, mut carets) = (vec![], vec![]);
+        for &((s, e), is_main) in &all {
+            let (a, b) = match op {
+                _ if s != e => (s, e),
+                MultiOp::Backspace if s > 0 => (s - 1 - usize::from(self.splits_crlf(s - 1)), s),
+                MultiOp::Delete if s < len => (s, s + 1 + usize::from(self.splits_crlf(s + 1))),
+                _ => (s, s),
+            };
+            let a = a.max(floor); // two edits never overlap
+            let b = b.max(a);
+            floor = b;
+            carets.push(((a as isize + shift) as usize + added, is_main));
+            if a < b || added > 0 {
+                matches.push((a, self.rope.slice(a..b).to_string(), inserted.to_string()));
+            }
+            shift += added as isize - (b - a) as isize;
+        }
+        if matches.is_empty() {
+            self.extras = all.iter().filter(|r| !r.1).map(|r| r.0).collect();
+            return;
+        }
+        let (cursor_before, anchor_before) = (self.cursor, self.anchor);
+        let text = EditText::Mapped(matches);
+        self.apply_edit(&text, true);
+        self.record(Edit {
+            text,
+            cursor_before,
+            anchor_before,
+            cursor_after: cursor_before,
+        });
+        let main = carets.iter().find(|c| c.1).map_or(0, |c| c.0);
+        self.finish_edit(main, None);
+        let mut extras: Vec<(usize, usize)> = carets
+            .iter()
+            .filter(|c| !c.1 && c.0 != main)
+            .map(|c| (c.0, c.0))
+            .collect();
+        extras.dedup();
+        self.extras = extras;
+    }
+
     // ----- editing -----
 
     pub fn insert_str(&mut self, s: &str) {
+        if !self.extras.is_empty() {
+            return self.multi_edit(MultiOp::Insert(s));
+        }
         let (start, end) = self.selection().unwrap_or((self.cursor, self.cursor));
         self.replace_range(start, end, s);
     }
@@ -438,6 +581,9 @@ impl Buffer {
     }
 
     pub fn backspace(&mut self) {
+        if !self.extras.is_empty() {
+            return self.multi_edit(MultiOp::Backspace);
+        }
         match self.selection() {
             Some((s, e)) => self.replace_range(s, e, ""),
             None if self.cursor > 0 => {
@@ -462,6 +608,9 @@ impl Buffer {
     /// Type one char. A bracket or a quote adds its pair, or wraps the selection.
     /// A closing char that is already at the cursor is skipped, not inserted again.
     pub fn type_char(&mut self, c: char) {
+        if !self.extras.is_empty() {
+            return self.multi_edit(MultiOp::Insert(c.encode_utf8(&mut [0; 4])));
+        }
         let quote = matches!(c, '"' | '\'' | '`');
         let close = if quote { Some(c) } else { closing(c) };
         if let (Some((s, e)), Some(close)) = (self.selection(), close) {
@@ -499,6 +648,10 @@ impl Buffer {
     /// Insert a line break. The new line gets the indent of the line above. After an open
     /// bracket it gets one more `unit`. Between two brackets the closing one moves to its own line.
     pub fn insert_newline(&mut self, unit: &str) {
+        if !self.extras.is_empty() {
+            let ending = self.preferred_ending(self.rope.char_to_line(self.cursor));
+            return self.multi_edit(MultiOp::Insert(ending));
+        }
         let (start, end) = self.selection().unwrap_or((self.cursor, self.cursor));
         let line = self.rope.char_to_line(start);
         let before: String = self.rope.slice(self.line_start(line)..start).to_string();
@@ -528,6 +681,9 @@ impl Buffer {
     }
 
     pub fn delete_forward(&mut self) {
+        if !self.extras.is_empty() {
+            return self.multi_edit(MultiOp::Delete);
+        }
         match self.selection() {
             Some((s, e)) => self.replace_range(s, e, ""),
             None if self.cursor < self.rope.len_chars() => {
@@ -988,6 +1144,7 @@ impl Buffer {
     }
 
     fn splice(&mut self, at: usize, remove_len: usize, insert: &str) {
+        self.extras.clear(); // a multi-cursor edit takes them out first and sets them again
         let end = at + remove_len;
         let len = insert.chars().count();
         if let Some(track) = &mut self.tracked {
