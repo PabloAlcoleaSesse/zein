@@ -2052,6 +2052,8 @@ version = "0.1.0"
 dependencies = [
  "ratatui",
  "similar",
+ "unicode-segmentation",
+ "unicode-width",
  "zen-core",
  "zen-lsp",
  "zen-plugin",

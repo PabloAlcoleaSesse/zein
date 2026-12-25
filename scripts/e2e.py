@@ -246,6 +246,15 @@ def read_test():
     with open(file, "rb") as source:
         return source.read()
 
+# The gutter takes five cells. The tab, CJK glyph, accented letter and emoji take nine.
+wide = "\t中e\u0301🙂z"
+right = b"\x1b[C"
+out = session({"test.txt": wide}, [right * 5], cwd=H, env=henv)
+check("Display: cursor uses screen cells", b"\x1b[2;15H" in out, True)
+click = lambda col: f"\x1b[<0;{col};2M".encode()
+session({"test.txt": wide}, [click(15), b"X", SAVE], cwd=H, env=henv)
+check("Display: mouse uses screen cells", read_test().decode(), "\t中e\u0301🙂Xz")
+
 original = b"intact\n"
 out = session({"test.txt": original}, [b"X" * 24, SAVE], cwd=H, env=henv, save_limit=16)
 check("Atomic save: a short write leaves the original intact", read_test(), original)

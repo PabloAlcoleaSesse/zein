@@ -14,3 +14,5 @@ zen-syntax.workspace = true
 zen-lsp.workspace = true
 zen-plugin.workspace = true
 similar = "2.7"
+unicode-segmentation = "1"
+unicode-width = "0.2"

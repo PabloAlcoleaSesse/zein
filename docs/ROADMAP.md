@@ -19,6 +19,8 @@ Rules for all phases:
 - [x] Add a cursor for each pane, Git marks that follow edits and find across line breaks.
 - [x] Send text ranges to language servers that support incremental sync.
 
+- [x] Use screen columns for tabs and wide text. Keep CRLF line endings during edits.
+
 ## Ideas for next
 
 - [ ] Release packages for macOS and Linux (the release workflow builds archives, but nobody has run it). A Homebrew formula.

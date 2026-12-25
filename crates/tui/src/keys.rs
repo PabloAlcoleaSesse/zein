@@ -380,9 +380,11 @@ impl App {
 
     fn place_cursor(&mut self, x: u16, y: u16, select: bool) {
         let (a, g) = (self.edit_area, self.gutter);
+        let tab = self.cfg.tab_size;
         let d = self.doc();
-        let line = d.sy + y.saturating_sub(a.y) as usize;
-        let col = d.sx + x.saturating_sub(a.x + g) as usize;
+        let line = (d.sy + y.saturating_sub(a.y) as usize).min(d.buf.line_count() - 1);
+        let cell = d.sx + x.saturating_sub(a.x + g) as usize;
+        let col = super::width::char_at(&d.buf.line_text(line), cell, tab);
         d.buf.set_cursor_at(line, col, select);
         self.follow_cursor();
     }

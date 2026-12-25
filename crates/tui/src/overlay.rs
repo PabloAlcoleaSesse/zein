@@ -1,9 +1,10 @@
-use super::{App, Focus, git};
+use super::{App, Focus, git, width};
 use super::keys::COMMANDS;
 use ratatui::{Frame, crossterm::event::{KeyCode, KeyEvent, KeyModifiers}, layout::Rect, style::{Modifier, Style}, text::{Line, Span}, widgets::{Block, Clear, Paragraph}};
 use std::{path::{Path, PathBuf}, sync::{Arc, atomic::{AtomicBool, Ordering}, mpsc::{Receiver, TryRecvError, channel}}};
 use zen_core::{fuzzy, search::Hit};
 use zen_lsp::CompletionItem;
+use unicode_width::UnicodeWidthStr;
 
 /// A list that the user filters by typing. Used by the palette and the file finder.
 pub(super) struct Picker {
@@ -365,15 +366,14 @@ impl App {
                 }
                 for (row, &i) in p.hits.iter().enumerate().skip(off).take(shown) {
                     let (label, right) = &p.items[i];
-                    let room = (inner.width as usize).saturating_sub(right.chars().count() + 2);
-                    let mut name: String = label.chars().take(room).collect();
-                    let pad = (inner.width as usize).saturating_sub(name.chars().count() + right.chars().count() + 1);
-                    name.push_str(&" ".repeat(pad));
+                    let room = (inner.width as usize).saturating_sub(right.width() + 2);
+                    let name = width::crop(label, room);
+                    let pad = (inner.width as usize).saturating_sub(name.width() + right.width() + 1);
                     let style = if row == p.sel { Style::new().add_modifier(Modifier::REVERSED) } else { Style::new() };
-                    lines.push(Line::styled(format!(" {name}{right}"), style));
+                    lines.push(Line::styled(format!(" {name}{}{right}", " ".repeat(pad)), style));
                 }
                 f.render_widget(Paragraph::new(lines), inner);
-                f.set_cursor_position((inner.x + 2 + p.query.chars().count() as u16, inner.y));
+                f.set_cursor_position((cursor_x(inner, 2, &p.query), inner.y));
             }
             Some(Overlay::Find(fb)) => {
                 let rows = if fb.replace { 2 } else { 1 };
@@ -386,8 +386,8 @@ impl App {
                 } else {
                     "Enter or Down: next  Up: previous  Esc: close"
                 };
-                let query = fb.query.replace('\r', "␍").replace('\n', "↵");
-                let with = fb.with.replace('\r', "␍").replace('\n', "↵");
+                let query = fb.query.replace('\r', "␍").replace('\n', "↵").replace('\t', "⇥");
+                let with = fb.with.replace('\r', "␍").replace('\n', "↵").replace('\t', "⇥");
                 let mut lines = vec![Line::from(vec![
                     Span::styled(" Find: ", dim),
                     Span::raw(query.as_str()),
@@ -398,8 +398,7 @@ impl App {
                 }
                 f.render_widget(Paragraph::new(lines).style(bar), rect);
                 let (row, text) = if fb.field == 0 { (0, &query) } else { (1, &with) };
-                let col = (7 + text.chars().count()).min(rect.width.saturating_sub(1) as usize) as u16;
-                f.set_cursor_position((rect.x + col, rect.y + row));
+                f.set_cursor_position((cursor_x(rect, 7, text), rect.y + row));
             }
             Some(Overlay::Search(sb)) => {
                 let area = f.area();
@@ -430,11 +429,11 @@ impl App {
                 let off = sb.sel.saturating_sub(shown.saturating_sub(1));
                 for (row, h) in sb.hits.iter().enumerate().skip(off).take(shown) {
                     let style = if row == sb.sel { Style::new().add_modifier(Modifier::REVERSED) } else { Style::new() };
-                    let text: String = format!(" {}:{}  {}", h.path, h.line + 1, h.text).chars().take(inner.width as usize).collect();
-                    lines.push(Line::styled(text, style));
+                    let text = format!(" {}:{}  {}", h.path, h.line + 1, h.text);
+                    lines.push(Line::styled(width::crop(&text, inner.width as usize).to_string(), style));
                 }
                 f.render_widget(Paragraph::new(lines), inner);
-                f.set_cursor_position((inner.x + 2 + sb.query.chars().count() as u16, inner.y));
+                f.set_cursor_position((cursor_x(inner, 2, &sb.query), inner.y));
             }
             Some(Overlay::Info(lines)) => {
                 let area = f.area();
@@ -445,16 +444,17 @@ impl App {
                 let block = Block::bordered().title(" Info (Esc closes) ").border_style(Style::new().fg(t.accent)).style(Style::new().bg(t.popup_bg));
                 let inner = block.inner(rect);
                 f.render_widget(block, rect);
-                let text: Vec<Line> = lines.iter().take(inner.height as usize).map(|l| Line::raw(l.chars().take(inner.width as usize).collect::<String>())).collect();
+                let text: Vec<Line> = lines.iter().take(inner.height as usize).map(|l| Line::raw(width::crop(l, inner.width as usize))).collect();
                 f.render_widget(Paragraph::new(text), inner);
             }
             Some(Overlay::Complete(c)) => {
                 let d = &self.docs[self.active];
                 let (l, col) = d.buf.line_col();
-                let x = self.edit_area.x + self.gutter + col.saturating_sub(d.sx) as u16;
+                let col = width::cell_at(&d.buf.line_text(l), col, self.cfg.tab_size);
+                let x = self.edit_area.x.saturating_add(self.gutter).saturating_add(col.saturating_sub(d.sx).min(u16::MAX as usize) as u16);
                 let y = self.edit_area.y + l.saturating_sub(d.sy) as u16 + 1;
                 let area = f.area();
-                let w = (c.items.iter().map(|i| i.label.chars().count() + i.detail.chars().count() + 3).max().unwrap_or(10) as u16 + 2).clamp(14, 60).min(area.width);
+                let w = (c.items.iter().map(|i| i.label.width() + i.detail.width() + 5).max().unwrap_or(12).clamp(14, 60) as u16).min(area.width);
                 let h = (c.items.len() as u16 + 2).min(area.height);
                 let x = x.min((area.x + area.width).saturating_sub(w));
                 let y = if y + h > area.y + area.height { y.saturating_sub(h + 1) } else { y };
@@ -469,11 +469,12 @@ impl App {
                     .enumerate()
                     .take(inner.height as usize)
                     .map(|(i, it)| {
-                        let room = (inner.width as usize).saturating_sub(it.label.chars().count() + 2);
-                        let detail: String = it.detail.chars().take(room).collect();
-                        let pad = (inner.width as usize).saturating_sub(it.label.chars().count() + detail.chars().count() + 1);
+                        let label = width::crop(&it.label, (inner.width as usize).saturating_sub(1));
+                        let room = (inner.width as usize).saturating_sub(label.width() + 2);
+                        let detail = width::crop(&it.detail, room);
+                        let pad = (inner.width as usize).saturating_sub(label.width() + detail.width() + 1);
                         let style = if i == c.sel { Style::new().add_modifier(Modifier::REVERSED) } else { Style::new() };
-                        Line::styled(format!(" {}{}{}", it.label, " ".repeat(pad), detail), style)
+                        Line::styled(format!(" {label}{}{detail}", " ".repeat(pad)), style)
                     })
                     .collect();
                 f.render_widget(Paragraph::new(lines), inner);
@@ -493,6 +494,10 @@ impl App {
             None => {}
         }
     }
+}
+
+fn cursor_x(rect: Rect, prefix: usize, text: &str) -> u16 {
+    rect.x + (prefix + text.width()).min(rect.width.saturating_sub(1) as usize) as u16
 }
 
 /// Handle a key that moves or edits the query of a picker.

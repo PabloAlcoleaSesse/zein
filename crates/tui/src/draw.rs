@@ -1,6 +1,7 @@
-use super::{App, Focus, SIDEBAR_WIDTH, git};
+use super::{App, Focus, SIDEBAR_WIDTH, git, width};
 use ratatui::{Frame, layout::{Constraint, Layout, Rect}, style::{Modifier, Style}, text::{Line, Span}, widgets::{Block, Borders, Paragraph}};
 use zen_lsp::Severity;
+use unicode_width::UnicodeWidthStr;
 
 impl App {
     pub(super) fn draw(&mut self, f: &mut Frame) {
@@ -52,9 +53,10 @@ impl App {
         let mut x = area.x;
         for (i, d) in self.docs.iter().enumerate() {
             let label = format!(" {}{} ✕ ", d.name(), if d.buf.is_dirty() { "*" } else { "" });
-            let w = label.chars().count() as u16;
-            self.tab_hits.push((x, x + w));
-            x += w;
+            let w = label.width().min(u16::MAX as usize) as u16;
+            let end = x.saturating_add(w);
+            self.tab_hits.push((x, end));
+            x = end;
             let style = if i == self.active {
                 Style::new().fg(self.cfg.theme.tab_active_fg).bg(self.cfg.theme.tab_active_bg).add_modifier(Modifier::BOLD)
             } else {
@@ -115,6 +117,8 @@ impl App {
         let theme = &self.cfg.theme;
         let d = &self.docs[di];
         let (cur_line, sel) = d.buf.cursor_view(self.panes[pane].id);
+        let tab = self.cfg.tab_size;
+        let mut cursor_col = None;
         let mut lines = Vec::with_capacity(area.height as usize);
         for row in 0..area.height as usize {
             let ln = sy + row;
@@ -123,31 +127,34 @@ impl App {
             }
             let start = d.buf.line_start(ln);
             let full = d.buf.line_text(ln);
-            let chars: Vec<char> = full.chars().skip(sx).take(text_w).collect();
-            // One style per visible char: syntax colour first, then the selection.
-            let mut styles = vec![Style::new(); chars.len()];
+            if focused && ln == cur_line {
+                cursor_col = Some(width::cell_at(&full, d.buf.line_col().1, tab));
+            }
+            let glyphs = width::visible(&full, sx..sx + text_w, tab);
+            let mut styles = vec![Style::new(); glyphs.len()];
+            let visible = |a, b| {
+                glyphs.partition_point(|g| g.chars.end <= a)..glyphs.partition_point(|g| g.chars.start < b)
+            };
             for &(a, b, class) in d.hl.as_ref().and_then(|h| h.get(ln)).map_or(&[][..], |v| &v[..]) {
                 if let Some(color) = theme.syntax(class) {
                     let mut st = Style::new().fg(color);
                     if class == zen_syntax::Class::Heading {
                         st = st.add_modifier(Modifier::BOLD);
                     }
-                    for x in a.max(sx)..b.min(sx + chars.len()) {
-                        styles[x - sx] = st;
-                    }
+                    styles[visible(a, b)].fill(st);
                 }
             }
             let mut worst: Option<Severity> = None;
             for dg in d.diags.iter().filter(|g| g.line <= ln && ln <= g.end_line) {
                 let from = if dg.line == ln { zen_lsp::char_col(&full, dg.col) } else { 0 };
-                let to = if dg.end_line == ln { zen_lsp::char_col(&full, dg.end_col) } else { full.chars().count() };
+                let to = if dg.end_line == ln { zen_lsp::char_col(&full, dg.end_col) } else { usize::MAX };
                 let to = if to <= from { from + 1 } else { to };
                 let color = match dg.severity {
                     Severity::Error => theme.error,
                     _ => theme.warning,
                 };
-                for x in from.max(sx)..to.min(sx + chars.len()) {
-                    styles[x - sx] = styles[x - sx].add_modifier(Modifier::UNDERLINED).underline_color(color);
+                for style in &mut styles[visible(from, to)] {
+                    *style = style.add_modifier(Modifier::UNDERLINED).underline_color(color);
                 }
                 worst = match (worst, dg.severity) {
                     (Some(Severity::Error), _) | (_, Severity::Error) => Some(Severity::Error),
@@ -155,8 +162,7 @@ impl App {
                 };
             }
             if let Some((s, e)) = sel {
-                let rel = |p: usize| p.saturating_sub(start + sx).min(chars.len());
-                for st in &mut styles[rel(s)..rel(e)] {
+                for st in &mut styles[visible(s.saturating_sub(start), e.saturating_sub(start))] {
                     *st = st.bg(theme.selection);
                 }
             }
@@ -175,21 +181,20 @@ impl App {
             };
             let mut spans = vec![mark, Span::styled(format!("{:>w$} ", ln + 1, w = g as usize - 2), num_style)];
             let mut i = 0;
-            while i < chars.len() {
+            while i < glyphs.len() {
                 let mut j = i + 1;
-                while j < chars.len() && styles[j] == styles[i] {
+                while j < glyphs.len() && styles[j] == styles[i] {
                     j += 1;
                 }
-                spans.push(Span::styled(chars[i..j].iter().collect::<String>(), styles[i]));
+                spans.push(Span::styled(glyphs[i..j].iter().map(|g| g.text.as_ref()).collect::<String>(), styles[i]));
                 i = j;
             }
             lines.push(Line::from(spans));
         }
         f.render_widget(Paragraph::new(lines), area);
 
-        let (l, c) = d.buf.line_col();
-        if focused && self.focus == Focus::Editor && l >= sy && c >= sx && l - sy < area.height as usize && c - sx < text_w {
-            f.set_cursor_position((area.x + g + (c - sx) as u16, area.y + (l - sy) as u16));
+        if let Some(c) = cursor_col && self.focus == Focus::Editor && c >= sx && c - sx < text_w {
+            f.set_cursor_position((area.x + g + (c - sx) as u16, area.y + (cur_line - sy) as u16));
         }
     }
 
@@ -218,7 +223,7 @@ impl App {
         };
         let right = format!("Ln {}, Col {}  UTF-8  {lang}{lsp}{problems} ", l + 1, c + 1);
         let hints = "Ctrl+K commands  Ctrl+P files  Ctrl+F find";
-        let free = (area.width as usize).saturating_sub(left.chars().count() + right.chars().count());
+        let free = (area.width as usize).saturating_sub(left.width() + right.width());
         // Show the hints only if they fit with some space around them.
         let (mid, pad) = if note.is_empty() && free >= hints.len() + 4 {
             (hints, free - hints.len())

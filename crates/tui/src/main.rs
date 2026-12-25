@@ -6,6 +6,7 @@ mod keys;
 mod lsp;
 mod overlay;
 mod session;
+mod width;
 
 use config::Config;
 use overlay::{Completions, Overlay};
@@ -388,6 +389,7 @@ impl App {
     }
 
     fn follow_cursor(&mut self) {
+        let tab = self.cfg.tab_size;
         let h = self.edit_area.height as usize;
         let w = self.edit_area.width.saturating_sub(self.gutter) as usize;
         let d = self.doc();
@@ -400,10 +402,11 @@ impl App {
             }
         }
         if w > 0 {
-            if c < d.sx {
-                d.sx = c;
-            } else if c >= d.sx + w {
-                d.sx = c + 1 - w;
+            let col = width::cell_at(&d.buf.line_text(l), c, tab);
+            if col < d.sx {
+                d.sx = col;
+            } else if col >= d.sx + w {
+                d.sx = col + 1 - w;
             }
         }
     }
