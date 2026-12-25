@@ -8,7 +8,6 @@ edition = "2024"
 rust-version = "1.90"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/PabloAlcoleaSesse/zen-editor"
-homepage = "https://github.com/PabloAlcoleaSesse/zen-editor"
 description = "A fast, modeless terminal text editor"
 readme = "README.md"
 keywords = ["editor", "terminal", "tui", "text-editor", "tree-sitter"]
