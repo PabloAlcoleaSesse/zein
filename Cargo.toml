@@ -5,6 +5,15 @@ members = ["crates/core", "crates/tui", "crates/plugin", "crates/lsp", "crates/s
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.90"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/PabloAlcoleaSesse/zen-editor"
+homepage = "https://github.com/PabloAlcoleaSesse/zen-editor"
+description = "A fast, modeless terminal text editor"
+readme = "README.md"
+keywords = ["editor", "terminal", "tui", "text-editor", "tree-sitter"]
+categories = ["text-editors", "command-line-utilities"]
+publish = false
 
 [workspace.dependencies]
 ropey = "1.6"
