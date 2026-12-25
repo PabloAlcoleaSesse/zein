@@ -20,12 +20,12 @@ Rules for all phases:
 - [x] Send text ranges to language servers that support incremental sync.
 - [x] Use screen columns for tabs and wide text. Keep CRLF line endings during edits.
 - [x] Save files atomically, detect changes on disk, and offer unsaved text after a crash.
+- [x] Regular expressions in find and replace (Alt+R).
 
 ## Ideas for next
 
 - [ ] Release packages for macOS and Linux (the release workflow builds archives, but nobody has run it). A Homebrew formula.
 - [ ] Incremental parsing for large files.
-- [ ] Regular expressions in find.
 - [ ] Rename and code actions from the language server. Signature help.
 - [ ] Show the Git blame for the current line.
 - [ ] Windows support.

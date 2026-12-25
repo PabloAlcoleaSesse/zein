@@ -48,6 +48,7 @@ pub(super) struct FindBar {
     replace: bool, // show the replace field
     field: usize,  // 0 = query, 1 = replacement
     found: bool,
+    bad: bool, // the query is not a valid regular expression
 }
 
 /// Search in all files of the project. The search runs on its own thread.
@@ -141,7 +142,7 @@ impl App {
         let b = &self.docs[self.active].buf;
         self.find_from = b.selection().map_or(b.cursor(), |s| s.0);
         let query = b.selected_text().unwrap_or_else(|| self.last_query.clone());
-        self.overlay = Some(Overlay::Find(FindBar { query, with: String::new(), replace, field: 0, found: true }));
+        self.overlay = Some(Overlay::Find(FindBar { query, with: String::new(), replace, field: 0, found: true, bad: false }));
         self.find_jump(self.find_from, true);
     }
 
@@ -149,12 +150,50 @@ impl App {
     fn find_jump(&mut self, from: usize, forward: bool) {
         let Some(Overlay::Find(fb)) = &mut self.overlay else { return };
         let b = &mut self.docs[self.active].buf;
-        let hit = b.find(&fb.query, from, forward);
+        let hit = if self.find_regex {
+            match zen_core::regex(&fb.query) {
+                Ok(re) => {
+                    fb.bad = false;
+                    b.find_regex(&re, from, forward)
+                }
+                Err(_) => {
+                    fb.bad = !fb.query.is_empty();
+                    None
+                }
+            }
+        } else {
+            fb.bad = false;
+            b.find(&fb.query, from, forward)
+        };
         if let Some((s, e)) = hit {
             b.select(s, e);
         }
         fb.found = hit.is_some() || fb.query.is_empty();
         self.follow_cursor();
+    }
+
+    pub(super) fn toggle_regex(&mut self) {
+        self.find_regex = !self.find_regex;
+        self.msg = format!("Regular expressions in find: {}.", if self.find_regex { "on" } else { "off" });
+    }
+
+    /// Replace the selection if it matches the query. It returns false if it does not.
+    fn replace_selected(&mut self, fb: &FindBar) -> bool {
+        let b = &mut self.docs[self.active].buf;
+        if self.find_regex {
+            zen_core::regex(&fb.query).is_ok_and(|re| b.replace_match_regex(&re, &fb.with))
+        } else {
+            b.replace_match(&fb.query, &fb.with)
+        }
+    }
+
+    fn replace_everywhere(&mut self, fb: &FindBar) -> Option<usize> {
+        let b = &mut self.docs[self.active].buf;
+        if self.find_regex {
+            zen_core::regex(&fb.query).ok().map(|re| b.replace_all_regex(&re, &fb.with))
+        } else {
+            Some(b.replace_all(&fb.query, &fb.with))
+        }
     }
 
     fn find_step(&mut self, forward: bool) {
@@ -294,15 +333,23 @@ impl App {
                     KeyCode::Tab if fb.replace => fb.field = 1 - fb.field,
                     KeyCode::Up => action = Some(false),
                     KeyCode::Down => action = Some(true),
+                    KeyCode::Char('r') if alt && !ctrl => {
+                        self.toggle_regex();
+                        self.overlay = Some(Overlay::Find(fb));
+                        self.find_jump(self.find_from, true);
+                        return;
+                    }
                     KeyCode::Enter if alt && fb.replace => {
-                        let n = self.docs[self.active].buf.replace_all(&fb.query, &fb.with);
-                        self.msg = format!("Replaced {n}.");
+                        self.msg = match self.replace_everywhere(&fb) {
+                            Some(n) => format!("Replaced {n}."),
+                            None => "The pattern is not valid.".into(),
+                        };
                         self.last_query = fb.query;
                         self.follow_cursor();
                         return;
                     }
                     KeyCode::Enter if fb.field == 1 => {
-                        self.docs[self.active].buf.replace_match(&fb.query, &fb.with);
+                        self.replace_selected(&fb);
                         action = Some(true);
                     }
                     KeyCode::Enter => action = Some(true),
@@ -402,13 +449,16 @@ impl App {
                 let rows = if fb.replace { 2 } else { 1 };
                 let rect = Rect::new(edit.x, (edit.y + edit.height).saturating_sub(rows), edit.width, rows.min(edit.height));
                 f.render_widget(Clear, rect);
-                let hint = if !fb.found {
+                let hint = if fb.bad {
+                    "The pattern is not valid"
+                } else if !fb.found {
                     "No match"
                 } else if fb.replace {
-                    "Enter: next or replace  Tab: field  Alt+Enter: replace all  Esc: close"
+                    "Enter: next or replace  Tab: field  Alt+Enter: replace all  Alt+R: regex  Esc: close"
                 } else {
-                    "Enter or Down: next  Up: previous  Esc: close"
+                    "Enter or Down: next  Up: previous  Alt+R: regex  Esc: close"
                 };
+                let hint = if self.find_regex { format!("[regex] {hint}") } else { hint.to_string() };
                 let query = fb.query.replace('\r', "␍").replace('\n', "↵").replace('\t', "⇥");
                 let with = fb.with.replace('\r', "␍").replace('\n', "↵").replace('\t', "⇥");
                 let mut lines = vec![Line::from(vec![

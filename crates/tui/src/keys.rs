@@ -17,6 +17,7 @@ pub(super) enum Cmd {
     Paste,
     Find,
     Replace,
+    Regex,
     GotoLine,
     Duplicate,
     MoveUp,
@@ -50,6 +51,7 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
     (Cmd::Search, "Search in project", "Ctrl+T"),
     (Cmd::Find, "Find", "Ctrl+F"),
     (Cmd::Replace, "Find and replace", "Ctrl+R"),
+    (Cmd::Regex, "Find with regular expressions on or off", "Alt+R"),
     (Cmd::GotoLine, "Go to line", "Ctrl+G"),
     (Cmd::Undo, "Undo", "Ctrl+Z"),
     (Cmd::Redo, "Redo", "Ctrl+Y"),
@@ -94,6 +96,7 @@ impl Cmd {
                 | Paste
                 | Find
                 | Replace
+                | Regex
                 | GotoLine
                 | Duplicate
                 | MoveUp
@@ -119,6 +122,7 @@ fn key_cmd(k: &KeyEvent) -> Option<Cmd> {
         KeyCode::F(6) => Cmd::NextPane,
         KeyCode::F(12) => Cmd::Definition,
         KeyCode::BackTab => Cmd::Unindent,
+        KeyCode::Char('r') if alt && !ctrl => Cmd::Regex,
         KeyCode::Up if alt => Cmd::MoveUp,
         KeyCode::Down if alt => Cmd::MoveDown,
         KeyCode::PageUp if ctrl => Cmd::PrevTab,
@@ -315,6 +319,10 @@ impl App {
             Cmd::PrevTab => self.select_tab((self.active + self.docs.len() - 1) % self.docs.len()),
             Cmd::NextTab => self.select_tab((self.active + 1) % self.docs.len()),
             Cmd::Find | Cmd::Replace => self.open_find(cmd == Cmd::Replace),
+            Cmd::Regex => {
+                self.toggle_regex();
+                self.open_find(false);
+            }
             Cmd::Search => {
                 let query = match self.doc().buf.selected_text() {
                     Some(t) if !t.contains('\n') => t,

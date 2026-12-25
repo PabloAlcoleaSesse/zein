@@ -20,8 +20,32 @@ struct Splice {
     inserted: String,
 }
 
+pub use regex::Regex;
+
+/// Compile a find pattern. Like `Buffer::find`, a pattern without capital letters ignores case.
+/// An escape such as `\D` does not count as a capital letter.
+pub fn regex(pattern: &str) -> Result<Regex, regex::Error> {
+    let mut escaped = false;
+    let mut capital = false;
+    for c in pattern.chars() {
+        if escaped {
+            escaped = false;
+        } else if c == '\\' {
+            escaped = true;
+        } else if c.is_ascii_uppercase() {
+            capital = true;
+            break;
+        }
+    }
+    regex::RegexBuilder::new(pattern)
+        .case_insensitive(!capital)
+        .build()
+}
+
 enum EditText {
     Single(Splice),
+    /// Each match has its own replacement (regular expression groups).
+    Mapped(Vec<(usize, String, String)>),
     Multiple {
         matches: Vec<(usize, String)>,
         inserted: String,
@@ -793,19 +817,108 @@ impl Buffer {
         });
         let count = matches.len();
         if count > 0 {
-            let (cursor_before, anchor_before) = (self.cursor, self.anchor);
-            let text = EditText::Multiple {
+            self.record_replace_all(EditText::Multiple {
                 matches,
                 inserted: with.to_string(),
-            };
-            self.apply_edit(&text, true);
-            self.record(Edit {
-                text,
-                cursor_before,
-                anchor_before,
-                cursor_after: cursor_before,
             });
-            self.finish_edit(cursor_before, None);
+        }
+        count
+    }
+
+    fn record_replace_all(&mut self, text: EditText) {
+        let (cursor_before, anchor_before) = (self.cursor, self.anchor);
+        self.apply_edit(&text, true);
+        self.record(Edit {
+            text,
+            cursor_before,
+            anchor_before,
+            cursor_after: cursor_before,
+        });
+        self.finish_edit(cursor_before, None);
+    }
+
+    /// The matches of `re` in line `i` as char ranges. A match is never empty.
+    /// The line break is not part of the line, so `$` matches at the end of the text.
+    fn regex_line(&self, re: &Regex, i: usize) -> Vec<(usize, usize)> {
+        let start = self.rope.line_to_char(i);
+        let line = self.rope.line(i).to_string();
+        let text = line.trim_end_matches(['\n', '\r']);
+        let chars = |end: usize| start + text[..end].chars().count();
+        re.find_iter(text)
+            .filter(|m| !m.is_empty())
+            .map(|m| (chars(m.start()), chars(m.end())))
+            .collect()
+    }
+
+    /// Find the next match of `re`, as a char range. It works like `find`, but one line at a time.
+    pub fn find_regex(&self, re: &Regex, from: usize, forward: bool) -> Option<(usize, usize)> {
+        let from = from.min(self.rope.len_chars());
+        let (line, lines) = (self.rope.char_to_line(from), self.rope.len_lines());
+        if forward {
+            // The first line only counts from `from`. After the last line, the search wraps.
+            (line..lines)
+                .chain(0..=line)
+                .enumerate()
+                .find_map(|(k, i)| {
+                    self.regex_line(re, i)
+                        .into_iter()
+                        .find(|m| k > 0 || m.0 >= from)
+                })
+        } else {
+            (0..=line)
+                .rev()
+                .chain((line..lines).rev())
+                .enumerate()
+                .find_map(|(k, i)| {
+                    self.regex_line(re, i)
+                        .into_iter()
+                        .rev()
+                        .find(|m| k > 0 || m.0 < from)
+                })
+        }
+    }
+
+    /// Replace the selection if it is a match of `re`. `$1` in `with` is group 1.
+    pub fn replace_match_regex(&mut self, re: &Regex, with: &str) -> bool {
+        let Some(selected) = self.selected_text() else {
+            return false;
+        };
+        let Some(caps) = re.captures(&selected) else {
+            return false;
+        };
+        let whole = caps.get(0).expect("group 0 always exists");
+        if whole.is_empty() || whole.len() != selected.len() {
+            return false;
+        }
+        let mut text = String::new();
+        caps.expand(with, &mut text);
+        self.group_open = false;
+        self.insert_str(&text);
+        self.group_open = false;
+        true
+    }
+
+    /// Replace every match of `re`, as one undo step. It returns the number of matches.
+    pub fn replace_all_regex(&mut self, re: &Regex, with: &str) -> usize {
+        let mut matches = vec![];
+        for i in 0..self.rope.len_lines() {
+            let start = self.rope.line_to_char(i);
+            let line = self.rope.line(i).to_string();
+            let text = line.trim_end_matches(['\n', '\r']);
+            for caps in re.captures_iter(text) {
+                let m = caps.get(0).expect("group 0 always exists");
+                if m.is_empty() {
+                    continue;
+                }
+                let mut inserted = String::new();
+                caps.expand(with, &mut inserted);
+                let at = start + text[..m.start()].chars().count();
+                matches.push((at, m.as_str().to_string(), inserted));
+            }
+        }
+        let count = matches.len();
+        if count > 0 {
+            self.record_replace_all(EditText::Mapped(matches));
         }
         count
     }
@@ -844,6 +957,16 @@ impl Buffer {
         };
         match text {
             EditText::Single(s) => apply(s.at, &s.removed, &s.inserted),
+            EditText::Mapped(matches) => {
+                let apply_match = |(at, removed, inserted): &(usize, String, String)| {
+                    apply(*at, removed, inserted)
+                };
+                if forward {
+                    matches.iter().rev().for_each(apply_match);
+                } else {
+                    matches.iter().for_each(apply_match);
+                }
+            }
             EditText::Multiple { matches, inserted } => {
                 let apply_match = |(at, removed): &(usize, String)| apply(*at, removed, inserted);
                 if forward {

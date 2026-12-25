@@ -41,6 +41,7 @@ Press `Ctrl+K` (or `F1`) to open the command palette. Type a part of a command n
 | Tab / Shift+Tab | Indent / unindent the selected lines |
 | Ctrl+F | Find. Enter or Down: next. Up: previous. Esc: close |
 | Ctrl+R | Find and replace. Tab: change field. Enter: replace one. Alt+Enter: replace all |
+| Alt+R | Turn regular expressions on or off in Find (also in the palette) |
 | Ctrl+G | Go to line |
 | F12 | Go to definition (language server) |
 | F2 | Show information about the code under the cursor |
@@ -56,6 +57,8 @@ Press `Ctrl+K` (or `F1`) to open the command palette. Type a part of a command n
 | Ctrl+Q | Quit (press twice if unsaved) |
 
 A search with a lower case query ignores case. A search with a capital letter matches case. To find text across lines, open Find with a selection or paste text into the Find field.
+
+With regular expressions on, Find and replace use the [regex syntax](https://docs.rs/regex/latest/regex/#syntax). Use `$1` in the replacement for group 1. A pattern matches one line at a time, and it skips empty matches. A pattern with no capital letters ignores case.
 
 In the sidebar: Up and Down move, Enter opens a file or folder, Esc returns to the editor.
 
@@ -91,13 +94,14 @@ Measured with the release binary in a pseudo-terminal. Run `python3 scripts/benc
 | Key press to screen | about 1 ms |
 | Open a 100 MB file (core only) | 55 ms |
 | Find, no match, in 100 MB | 21 ms |
+| Find with a regular expression, no match, in 100 MB | about 700 ms |
 | Colour 100 KB of Rust (worker thread) | 13 ms |
 
 The release binary is about 10 MB. It contains the grammars and the Lua engine.
 
 ## Known limits
 
-- Project search works on one line at a time.
+- Project search and regular expressions work on one line at a time. A regular expression search is much slower than the plain search in a very large file.
 - Syntax colours can take longer to appear in large files. The worker parses the whole file.
 - Language servers that require full sync get the whole text on each update.
 - Recovery cannot include edits after the last recovery write. A recovered tab asks before it overwrites an existing file.

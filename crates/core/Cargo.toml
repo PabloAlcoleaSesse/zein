@@ -5,4 +5,5 @@ edition.workspace = true
 
 [dependencies]
 ropey.workspace = true
+regex = "1"
 tempfile = "3"

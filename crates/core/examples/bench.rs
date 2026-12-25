@@ -42,6 +42,10 @@ fn main() {
     time("find, no match, 100 MB (worst case)", 1, || {
         b.find("zzz_not_here", 0, true)
     });
+    let re = zen_core::regex("zzz_not_[a-z]+").unwrap();
+    time("regex find, no match, 100 MB", 1, || {
+        b.find_regex(&re, 0, true)
+    });
     time("find, next match on the same line", 1000, || {
         b.find("compute", 1_000_000, true)
     });

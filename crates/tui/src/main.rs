@@ -160,6 +160,7 @@ struct App {
     overlay: Option<Overlay>,
     find_from: usize, // where an incremental find starts
     last_query: String,
+    find_regex: bool, // Find uses regular expressions
     // Layout of the last frame. The mouse handler uses it.
     tab_hits: Vec<(u16, u16)>,
     side_area: Rect,
@@ -206,6 +207,7 @@ impl App {
             overlay: None,
             find_from: 0,
             last_query: String::new(),
+            find_regex: false,
             tab_hits: vec![],
             side_area: Rect::default(),
             side_off: 0,

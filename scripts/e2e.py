@@ -85,6 +85,11 @@ session({"a.txt": "one\ntwo\nthree\ntwo\n"}, [CTRL("f"), b"two", ESC, b"X", SAVE
 session({"a.txt": "one\ntwo\nthree\ntwo\n"}, [CTRL("f"), b"two", ENTER, ESC, b"X", SAVE]); check("Enter goes to the next match", rd(), "one\ntwo\nthree\nX\n")
 session({"a.txt": "foo bar foo\nfoo\n"}, [CTRL("r"), b"foo", b"\t", b"x", b"\x1b\r", SAVE]); check("Alt+Enter replaces all", rd(), "x bar x\nx\n")
 session({"a.txt": "foo bar foo\nfoo\n"}, [CTRL("r"), b"foo", b"\t", b"x", ENTER, ESC, SAVE]); check("Enter in the replace field replaces one match", rd(), "x bar foo\nfoo\n")
+ALT_R = b"\x1br"
+session({"a.txt": "a1 b2\nc3\n"}, [CTRL("r"), ALT_R, rb"([a-z])(\d)", b"\t", b"$2$1", b"\x1b\r", SAVE]); check("Regex: Alt+R, groups and Alt+Enter replace all", rd(), "1a 2b\n3c\n")
+session({"a.txt": "x1\nfoo22\n"}, [CTRL("f"), ALT_R, rb"o+\d+", ESC, b"X", SAVE]); check("Regex: find selects a match", rd(), "x1\nfX\n")
+out = session({"a.txt": "abc\n"}, [CTRL("f"), ALT_R, b"(", 0.2]); check("Regex: a bad pattern shows a message", b"not valid" in plain(out), True)
+out = session({"a.txt": "abc\n"}, [CTRL("k"), b"regular", ENTER, 0.2]); check("Regex: the palette lists the command", b"regex" in plain(out), True)
 session({"a.txt": "one\ntwo\none\ntwo\n"}, [CTRL("f"), b"\x1b[200~one\ntwo\x1b[201~", ENTER, ESC, b"X", SAVE])
 check("Find selects a match across line breaks", rd(), "one\ntwo\nX\n")
 session({"a.txt": "a\n"}, [CTRL("k"), b"dup", ENTER, SAVE]); check("Palette runs a command", rd(), "a\na\n")
