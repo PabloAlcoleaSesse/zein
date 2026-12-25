@@ -1,22 +1,51 @@
 # Zen Editor
 
-A fast, calm, modeless terminal text editor written in Rust. Typing inserts text at once. There are no Normal or Insert modes. You do not need to learn commands: press `Ctrl+K` and the editor lists them all.
+**A fast, modeless terminal text editor. Type to insert text. Press `Ctrl+K` to see every command.**
 
-Zen is for people who want the speed of Neovim and the ease of Zed, in the terminal.
+<!-- Screenshot or GIF: add it here when the maintainer has a capture. -->
+
+Zen has no Normal or Insert modes, so you do not need to learn commands first. It is for people who want the speed of Neovim and the ease of Zed, in the terminal.
 
 Status: first usable version. It is good for daily editing. Read "Known limits" before you rely on it.
 
+## Requirements
+
+- A terminal with true colour. The default theme `terminal` also works with 16 colours.
+- Optional: a [Nerd Font](https://www.nerdfonts.com/) for the icons. Set `icons = false` in the config file to turn them off.
+- A terminal that supports the OSC 52 code for the system clipboard. See "Clipboard".
+- macOS or Linux. Windows is not tested.
+- To build: the latest stable Rust (1.90 or newer) and a C compiler. The grammars and Lua are compiled from C.
+
 ## Install
 
-You need the latest stable Rust and a C compiler (the grammars and Lua are compiled from C).
+Install from GitHub:
 
 ```sh
-cargo install --path crates/tui   # installs the `zen` command
+cargo install --git https://github.com/PabloAlcoleaSesse/zen-editor zen-tui --locked
+```
+
+This builds the package `zen-tui` and installs the command `zen`.
+
+Or install from a local clone. The script `scripts/install.sh` removes the old `zen-tui` and runs `cargo install --path crates/tui --locked`. It does not download anything.
+
+```sh
+git clone https://github.com/PabloAlcoleaSesse/zen-editor
+cd zen-editor
+scripts/install.sh
+```
+
+There is no release download yet.
+
+## First run
+
+```sh
 zen file.txt                      # open one file
 zen a.rs b.rs                     # open many files
 zen                               # show the start menu for this folder
-zen .                             # the same, or use another folder: zen ~/dev/project
+zen ~/dev/project                 # show the start menu for another folder
 ```
+
+Press `Ctrl+K` to list the commands. Press `Ctrl+Q` to quit.
 
 To build without installing: `cargo build --release`. The binary is `target/release/zen`.
 
@@ -133,3 +162,15 @@ python3 -I scripts/e2e.py "$PWD/target/release/zen"    # runs the real editor in
 ```
 
 The end-to-end script needs `python3` and `git`. It also checks the language server if `go` and `gopls` are installed.
+
+## More
+
+- [Configuration](docs/CONFIG.md)
+- [Plugins](docs/PLUGINS.md)
+- [Roadmap](docs/ROADMAP.md)
+- [Contributing](CONTRIBUTING.md)
+- [Changelog](CHANGELOG.md)
+
+## License
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT), at your option.
