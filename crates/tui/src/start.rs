@@ -461,29 +461,21 @@ pub(super) fn centred(area: Rect, width: u16, height: u16) -> Rect {
     Rect::new(area.x + (area.width - w) / 2, area.y + (area.height - h) / 3, w, h)
 }
 
-/// The first name in the `[user]` section of a Git config file.
-pub(super) fn first_name(config: &str) -> Option<String> {
-    let mut in_user = false;
-    for line in config.lines().map(str::trim) {
-        if let Some(section) = line.strip_prefix('[') {
-            in_user = section.trim_end_matches(']').trim().eq_ignore_ascii_case("user");
-        } else if in_user && let Some((key, value)) = line.split_once('=') && key.trim() == "name" {
-            return value.trim().trim_matches('"').split_whitespace().next().map(str::to_string);
-        }
-    }
-    None
+/// The system user name, with a capital first letter. `None` if it is empty.
+pub(super) fn login_name(user: Option<&str>) -> Option<String> {
+    let user = user?.trim();
+    let mut chars = user.chars();
+    let first = chars.next()?;
+    Some(first.to_uppercase().chain(chars).collect())
 }
 
-/// The name for the greeting: the config file first, then the Git config.
+/// The name for the greeting: the config file first, then the system user.
 fn user_name(configured: Option<&str>) -> Option<String> {
     if let Some(name) = configured {
         return Some(name.to_string());
     }
-    let home = std::env::var_os("HOME").map(PathBuf::from)?;
-    let xdg = std::env::var_os("XDG_CONFIG_HOME").map_or_else(|| home.join(".config"), PathBuf::from);
-    [home.join(".gitconfig"), xdg.join("git").join("config")]
-        .iter()
-        .find_map(|file| std::fs::read_to_string(file).ok().and_then(|text| first_name(&text)))
+    let user = std::env::var("USER").or_else(|_| std::env::var("LOGNAME")).ok();
+    login_name(user.as_deref())
 }
 
 #[cfg(test)]
@@ -582,12 +574,11 @@ mod tests {
     }
 
     #[test]
-    fn the_first_name_comes_from_the_git_config() {
-        let text = "[core]\n\tname = wrong\n[user]\n\temail = a@b.c\n\tname = Ana Maria\n[alias]\n\tname = no\n";
-        assert_eq!(first_name(text), Some("Ana".to_string()));
-        assert_eq!(first_name("[user]\nname = \"Ana Maria\"\n"), Some("Ana".to_string()));
-        assert_eq!(first_name("[user]\nemail = x\n"), None);
-        assert_eq!(first_name("[user]\nname =\n"), None);
+    fn the_name_comes_from_the_system_user() {
+        assert_eq!(login_name(Some("ana")), Some("Ana".to_string()));
+        assert_eq!(login_name(Some(" Bob ")), Some("Bob".to_string()));
+        assert_eq!(login_name(Some("")), None);
+        assert_eq!(login_name(None), None);
     }
 
     #[test]

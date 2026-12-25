@@ -7,7 +7,7 @@ The editor reads a small part of TOML: `key = value` lines, `[section]` headers 
 ```toml
 tab_size = 4          # 1 to 16
 use_tabs = false      # true: Tab inserts a tab char
-name = "Ana"         # the name in the greeting of the start menu (default: first name in your Git config)
+name = "Ana"         # the name in the greeting of the start menu (default: your system user name)
 sidebar = true        # show the sidebar at start
 sidebar_side = "left" # "left" or "right"
 icons = true          # Nerd Font icons in the sidebar and the top bar. Set false without a Nerd Font
