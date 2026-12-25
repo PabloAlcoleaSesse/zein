@@ -1,0 +1,21 @@
+name: Feature request
+description: Ask for a new feature
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: Say what you cannot do now.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: Your idea
+    validations:
+      required: true
+  - type: textarea
+    id: other
+    attributes:
+      label: Other options that you considered

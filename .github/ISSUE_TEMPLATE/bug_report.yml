@@ -1,0 +1,33 @@
+name: Bug report
+description: Report a problem in Zen Editor
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: Say what you did and what you saw.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to repeat the problem
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+      description: Give the commit hash or the date of the build.
+  - type: input
+    id: system
+    attributes:
+      label: System and terminal
+      description: Example - macOS 15, Ghostty, true colour, Nerd Font.
