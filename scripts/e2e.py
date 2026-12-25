@@ -207,7 +207,7 @@ check("Menu: has no session row without a session", "Continue where you stopped"
 session({}, [b"bet", ENTER, b"Z", SAVE], cwd=L, env=lenv, noargs=True)
 check("Menu: type to search, Enter opens the file", open(os.path.join(L, "beta.txt")).read(), "Ztext\n")
 text = "\n".join(screen(menu()))
-check("Menu: the open folder is not in Recent", [l.strip() for l in text.split("In this folder")[0].splitlines() if "launch" in l], [])
+check("Menu: the open folder is not in Recent", [l.strip() for l in text.split("In this folder")[0].splitlines() if "launch" in l and "  ·  " not in l], [])  # the header line has the folder path
 OTHER = os.path.join(WORK, "other-project")
 os.makedirs(OTHER, exist_ok=True)
 text = "\n".join(screen(menu(cwd=OTHER)))
