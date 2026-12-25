@@ -21,6 +21,8 @@ Rules for all phases:
 - [x] Use screen columns for tabs and wide text. Keep CRLF line endings during edits.
 - [x] Save files atomically, detect changes on disk, and offer unsaved text after a crash.
 - [x] Regular expressions in find and replace (Alt+R).
+- [x] Default theme from the terminal palette. Select next match and several cursors (Ctrl+D).
+- [x] Start menu with recent folders and Git marks, `zen <folder>`, new files and folders, a sidebar that you can resize and put on the right.
 
 ## Ideas for next
 

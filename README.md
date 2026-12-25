@@ -14,7 +14,8 @@ You need the latest stable Rust and a C compiler (the grammars and Lua are compi
 cargo install --path crates/tui   # installs the `zen` command
 zen file.txt                      # open one file
 zen a.rs b.rs                     # open many files
-zen                               # open the files of the last session in this folder
+zen                               # show the start menu for this folder
+zen .                             # the same, or use another folder: zen ~/dev/project
 ```
 
 To build without installing: `cargo build --release`. The binary is `target/release/zen`.
@@ -36,7 +37,8 @@ Press `Ctrl+K` (or `F1`) to open the command palette. Type a part of a command n
 | Ctrl+A | Select all |
 | Ctrl+Z / Ctrl+Y | Undo / redo |
 | Ctrl+C / Ctrl+X / Ctrl+V | Copy / cut / paste (needs a selection to copy) |
-| Ctrl+D | Duplicate the line or the selected lines |
+| Ctrl+D | Select the word, then add the next match as a new cursor. Typing, Backspace and Delete then work at every cursor. Any other key, or Esc, goes back to one cursor |
+| Ctrl+Shift+D or Alt+Shift+Down | Duplicate the line or the selected lines (use Alt+Shift+Down if your terminal cannot send Ctrl+Shift+D) |
 | Alt+Up / Alt+Down | Move the line or the selected lines |
 | Tab / Shift+Tab | Indent / unindent the selected lines |
 | Ctrl+F | Find. Enter or Down: next. Up: previous. Esc: close |
@@ -53,6 +55,8 @@ Press `Ctrl+K` (or `F1`) to open the command palette. Type a part of a command n
 | Ctrl+W | Close tab (press twice if unsaved) |
 | Ctrl+PageUp / Ctrl+PageDown | Previous / next tab |
 | Ctrl+B | Show or hide the sidebar |
+| Alt+. / Alt+, | Make the sidebar wider / narrower (or drag its border with the mouse) |
+| Alt+N | New file (in the selected folder of the sidebar, or in the project folder) |
 | Ctrl+E | Move focus between sidebar and editor |
 | Ctrl+Q | Quit (press twice if unsaved) |
 
@@ -64,21 +68,23 @@ In the sidebar: Up and Down move, Enter opens a file or folder, Esc returns to t
 
 Mouse: click to place the cursor, drag to select, use the wheel to scroll, click a tab to switch, click `✕` to close, click a pane to focus it.
 
-Some commands have no key. Find them in the palette: Switch theme, Open the tutorial, Close the pane.
+Some commands have no key. Find them in the palette: New folder, Switch theme, Open the tutorial, Close the pane.
 
 ## What it does
 
-- **Editing:** undo and redo, clipboard, word movement, line commands, auto indent, bracket and quote pairs.
+- **Editing:** undo and redo, clipboard, word movement, line commands, auto indent, bracket and quote pairs, several cursors.
 - **Syntax colours:** tree-sitter for Rust, Python, JavaScript, TypeScript, JSON, TOML, Bash, Go, C and Markdown. The work runs on a worker thread.
 - **Language servers:** problems (underlined, with the message in the status bar), hover, go to definition and completion. Defaults: `rust-analyzer`, `pyright-langserver`, `typescript-language-server`, `gopls`, `clangd`. A server must be on your `PATH`. Change them in the config file.
 - **Git:** gutter marks show added, changed and removed lines, including unsaved edits. The sidebar shows the saved Git status.
 - **Panes:** each pane has its own cursor and selection, even when two panes show the same file.
-- **Session:** `zen` without file names opens the files of the last session in the same folder, with the cursor and scroll position.
+- **Start menu:** `zen` without file names shows a menu. Type to search, or type a path or a new file name and press Enter. The menu lists "Continue where you stopped" (the last session of this folder, with the cursor and scroll position), the recent folders, and the entries of the folder. Enter on a recent folder, or on a typed folder path, opens that folder as the project and restores its last session. Git marks show on the right: `●` changed, `+` new. In the "In this folder" list, `→` goes into a folder, `←` or Backspace goes to the parent, and Enter on a folder opens it as a project. Esc opens an empty editor.
+- **Sidebar:** drag its border to change the width. Set the side, width and start state in the config file.
 - **File safety:** saves replace the file atomically and keep its permission bits. For a symbolic link, Zen saves its target.
 - **External changes:** Zen checks files when the window gets focus or when you switch tabs. It reloads clean tabs and asks before it overwrites a changed file.
 - **Recovery:** Zen writes unsaved text in plain text about once a second. It stores copies under `~/.local/state/zen/recovery/`, or under `$XDG_STATE_HOME/zen/recovery/` if set. On Unix, only your user can read the copies. Zen removes a copy when you save the file or quit normally. After a crash, Zen offers to recover the text when you next start it in the same project.
 - **Plugins:** Lua files add commands and react to events. See [docs/PLUGINS.md](docs/PLUGINS.md).
-- **Config:** tab size, theme, colours and language servers. See [docs/CONFIG.md](docs/CONFIG.md).
+- **Config:** tab size, theme, colours and language servers.
+- **Theme:** the default theme `terminal` uses only the colours of your terminal palette, so Zen follows the theme of your terminal. The themes `zen-dark` and `zen-light` have layered backgrounds (editor, sidebar, bars). See [docs/CONFIG.md](docs/CONFIG.md).
 
 ## Clipboard
 

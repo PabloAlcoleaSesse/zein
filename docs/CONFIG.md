@@ -7,9 +7,13 @@ The editor reads a small part of TOML: `key = value` lines, `[section]` headers 
 ```toml
 tab_size = 4          # 1 to 16
 use_tabs = false      # true: Tab inserts a tab char
+name = "Ana"         # the name in the greeting of the start menu (default: first name in your Git config)
 sidebar = true        # show the sidebar at start
+sidebar_side = "left" # "left" or "right"
+icons = true          # Nerd Font icons in the sidebar and the top bar. Set false without a Nerd Font
+sidebar_width = 28    # 10 to 80 columns. Drag the border or press Alt+. and Alt+, to change it
 auto_pairs = true     # add the closing bracket or quote
-theme = "zen-dark"    # zen-dark, zen-light or mono
+theme = "terminal"    # terminal, zen-dark, zen-light or mono
 
 [colors]              # change single colours: "#rrggbb"
 keyword = "#ff79c6"
@@ -22,7 +26,7 @@ args = []
 
 ## Themes
 
-`zen-dark` (default), `zen-light` and `mono` (no syntax colours). To try a theme without the file, press `Ctrl+K` and choose "Switch theme".
+`terminal` (default) uses only the 16 colours of your terminal palette, so the theme of your terminal shows through. If your terminal tells Zen its background colour (iTerm2, WezTerm, kitty, Ghostty, Alacritty, foot and VS Code do), the sidebar and the bars are a little darker than the editor. To set the colour yourself, start Zen with `ZEN_BG=#1e1e2e`. `zen-dark` and `zen-light` use fixed colours, with a different background for the editor, the sidebar and the bars. `mono` has no syntax colours. To try a theme without the file, press `Ctrl+K` and choose "Switch theme".
 
 ## Colour names
 
@@ -36,4 +40,4 @@ The language names are `rust`, `python`, `javascript`, `typescript`, `go` and `c
 ## Other files
 
 - Plugins: `~/.config/zen/plugins/*.lua`. See [PLUGINS.md](PLUGINS.md).
-- Sessions and the first-start mark: `~/.local/state/zen/` (or `$XDG_STATE_HOME/zen/`).
+- Sessions, the list of recent folders (`projects`) and the first-start mark: `~/.local/state/zen/` (or `$XDG_STATE_HOME/zen/`).

@@ -8,7 +8,10 @@ import os, pty, sys, time, select, struct, fcntl, termios
 def run(path):
     pid, fd = pty.fork()
     if pid == 0:
-        os.execv(sys.argv[1], [sys.argv[1], path])
+        # No file name: start the menu in a folder that has files.
+        if path is None:
+            os.chdir(_d)
+        os.execv(sys.argv[1], [sys.argv[1]] + ([path] if path else []))
     fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 50, 160, 0, 0))
     t0 = time.perf_counter()
     def drain(timeout):
@@ -23,7 +26,7 @@ def run(path):
             timeout = 0.02
     # first frame
     first = b""
-    while b"\x1b" not in first or len(first) < 500:
+    while b"\x1b" not in first or len(first) < 100:
         r, _, _ = select.select([fd], [], [], 5)
         if not r: break
         first += os.read(fd, 65536)
@@ -46,10 +49,20 @@ def run(path):
 
 import tempfile
 _d = tempfile.mkdtemp(prefix="zen-bench-")
+# Never touch the real state of the person who runs the benchmark.
+os.environ["XDG_STATE_HOME"] = _d + "/state"
+os.makedirs(_d + "/state/zen", exist_ok=True)
+open(_d + "/state/zen/tutorial-seen", "w").close()
 big = _d + "/big.txt"
 open(big, "w").write("let value = compute(a, b, c); // some code\n" * 100000)
 small = _d + "/small.txt"
 open(small, "w").write("hello\n")
-for name, p in (("small file", small), ("4 MB file", big)):
-    s = [run(p) for _ in range(5)]
-    print(f"{name:<12} first frame {min(x[0] for x in s)*1000:6.1f} ms   key->screen median {sorted(x[1] for x in s)[2]*1000:5.2f} ms   worst {max(x[2] for x in s)*1000:5.2f} ms")
+cases = (("small file", small), ("4 MB file", big), ("start menu", None))
+# Alternate the cases, so the load of the machine does not favour one of them.
+runs = {name: [] for name, _ in cases}
+for _ in range(15):
+    for name, p in cases:
+        runs[name].append(run(p))
+for name, s in runs.items():
+    first = sorted(x[0] for x in s)
+    print(f"{name:<12} first frame best {first[0]*1000:5.1f} ms, median {first[len(first)//2]*1000:5.1f} ms   key->screen median {sorted(x[1] for x in s)[len(s)//2]*1000:5.2f} ms   worst {max(x[2] for x in s)*1000:5.2f} ms")

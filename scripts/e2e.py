@@ -5,12 +5,15 @@ Run: python3 -I scripts/e2e.py "$PWD/target/release/zen"
 It needs python3 and git. The LSP checks also need go and gopls. Each check starts the editor,
 sends keys, quits, and then reads the files that the editor saved or the text that it drew.
 """
-import os, pty, resource, signal, sys, time, select, struct, fcntl, termios, shutil, tempfile
+import os, pty, resource, signal, subprocess, sys, time, select, struct, fcntl, termios, shutil, tempfile
 
 ZEN = os.path.abspath(sys.argv[1])
 WORK = tempfile.mkdtemp(prefix="zen-e2e-")
+# Never touch the real state or config of the person who runs the checks.
+os.environ["XDG_STATE_HOME"] = os.path.join(WORK, "xdg-state")
+os.environ["XDG_CONFIG_HOME"] = os.path.join(WORK, "xdg-config")
 
-def session(files, keys, cwd=WORK, env=None, noargs=False, crash=False, save_limit=None):
+def session(files, keys, cwd=WORK, env=None, noargs=False, crash=False, save_limit=None, args=None):
     for n, c in files.items():
         with open(os.path.join(cwd, n), "wb") as file:
             file.write(c if isinstance(c, bytes) else c.encode())
@@ -21,7 +24,7 @@ def session(files, keys, cwd=WORK, env=None, noargs=False, crash=False, save_lim
         if save_limit is not None:
             signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
             resource.setrlimit(resource.RLIMIT_FSIZE, (save_limit, save_limit))
-        os.execv(ZEN, [ZEN] + ([] if noargs else list(files)[:1]))
+        os.execv(ZEN, [ZEN] + (args if args is not None else [] if noargs else list(files)[:1]))
     fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0))
     out = b""
     def pump(t=0.15):
@@ -46,7 +49,9 @@ def session(files, keys, cwd=WORK, env=None, noargs=False, crash=False, save_lim
         os.kill(pid, signal.SIGKILL)
         os.waitpid(pid, 0)
     else:
-        os.write(fd, b"\x11\x11"); pump(0.2)
+        try: os.write(fd, b"\x11\x11")
+        except OSError: pass  # the editor has quit already
+        pump(0.2)
         try: os.waitpid(pid, os.WNOHANG)
         except ChildProcessError: pass
     os.close(fd)
@@ -58,6 +63,31 @@ def plain(b):
     b = re.sub(rb'\x1b\[[0-9;]*[CH]', b' ', b)
     b = re.sub(rb'\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07', b'', b)
     return re.sub(rb' +', b' ', b)
+def screen(b):
+    """Replay the output on a small screen. Return the rows as strings. It handles cursor moves and plain text only."""
+    cells, row, col = {}, 0, 0
+    for m in re.finditer(rb'\x1b\[([0-9;?]*)([A-Za-z])|\x1b\][^\x07]*\x07|([^\x1b]+)', b):
+        if m.group(3) is not None:
+            for ch in m.group(3).decode("utf-8", "replace"):
+                if ch == "\r": col = 0
+                elif ch == "\n": row += 1
+                else:
+                    cells[(row, col)] = ch
+                    col += 1
+        elif m.group(2) == b"H":
+            r, _, c = m.group(1).partition(b";")
+            row, col = int(r or 1) - 1, int(c or 1) - 1
+        elif m.group(2) == b"C":
+            col += int(m.group(1) or 1)
+        elif m.group(2) == b"J" and m.group(1) in (b"2", b"3"):
+            cells.clear()
+    height = max((r for r, _ in cells), default=-1) + 1
+    return ["".join(cells.get((r, c), " ") for c in range(max((c for _, c in cells), default=0) + 1)) for r in range(height)]
+def col_of(out, marker):
+    for line in screen(out):
+        if marker in line:
+            return line.index(marker)
+    return -1
 CTRL = lambda c: bytes([ord(c) - 96])
 ENTER, ESC, SAVE = b"\r", b"\x1b", CTRL("s")
 UP, DOWN, ALT_UP, ALT_DOWN = b"\x1b[A", b"\x1b[B", b"\x1b[1;3A", b"\x1b[1;3B"
@@ -75,7 +105,14 @@ rd = lambda n="a.txt": open(os.path.join(WORK, n)).read()
 
 session({"a.txt": "a\nb\nc\n"}, [ALT_DOWN, SAVE]); check("Alt+Down moves the line", rd(), "b\na\nc\n")
 session({"a.txt": "a\nb\nc\n"}, [DOWN, ALT_UP, SAVE]); check("Alt+Up moves the line", rd(), "b\na\nc\n")
-session({"a.txt": "a\nb\n"}, [CTRL("d"), SAVE]); check("Ctrl+D duplicates the line", rd(), "a\na\nb\n")
+session({"a.txt": "a\nb\n"}, [b"\x1b[1;4B", SAVE]); check("Alt+Shift+Down duplicates the line", rd(), "a\na\nb\n")
+session({"a.txt": "a\nb\n"}, [b"\x1b[100;6u", SAVE], env={"TERM": "xterm-kitty", "TERM_PROGRAM": "", "TMUX": "", "STY": ""}); check("Ctrl+Shift+D duplicates the line", rd(), "a\na\nb\n")
+session({"a.txt": "foo bar foo baz foo\n"}, [CTRL("d"), CTRL("d"), CTRL("d"), b"x", SAVE]); check("Ctrl+D selects the next matches, typing edits all", rd(), "x bar x baz x\n")
+session({"a.txt": "foo bar foo baz foo\n"}, [CTRL("d"), CTRL("d"), b"x", b"\x7f", b"Q", SAVE]); check("Backspace and typing work at every cursor", rd(), "Q bar Q baz foo\n")
+session({"a.txt": "foo bar foo\n"}, [CTRL("d"), CTRL("d"), ESC, b"x", SAVE]); check("Esc goes back to one cursor", rd(), "foo bar x\n")
+session({"a.txt": "foo bar foo\n"}, [CTRL("d"), CTRL("d"), b"\x1b[D", b"x", SAVE]); check("An arrow key goes back to one cursor", rd(), "foo bar foxo\n")
+session({"a.txt": "foo bar foo\n"}, [CTRL("d"), CTRL("d"), b"x", CTRL("z"), SAVE]); check("Undo restores all cursors' edit in one step", rd(), "foo bar foo\n")
+
 session({"a.txt": "a\nb\n"}, [b"\x1b[1;2B", b"\t", SAVE]); check("Tab indents selected lines", rd(), "    a\nb\n") if False else None
 session({"a.txt": "a\nb\nc\n"}, [b"\x1b[1;2B", b"\x1b[1;2B", b"\t", SAVE]); check("Tab indents the selected lines", rd(), "    a\n    b\nc\n")
 session({"a.txt": "    a\n"}, [BACKTAB, SAVE]); check("Shift+Tab unindents", rd(), "a\n")
@@ -108,15 +145,172 @@ open(slow_git, "w").write('#!/bin/sh\nif [ "$3" = ls-files ]; then sleep 1; fi\n
 os.chmod(slow_git, 0o755)
 picker_env = {"PATH": tools + os.pathsep + os.environ["PATH"], "ZEN_TEST_GIT": shutil.which("git")}
 open(os.path.join(subprocess_dir, "zzz_target.txt"), "w").write("target\n")
-session({"first.txt": "first\n"}, [CTRL("p"), b"zzz", ENTER, 1, b"Q", SAVE], cwd=subprocess_dir, env=picker_env)
+session({"first.txt": "first\n"}, [CTRL("p"), b"zzz", ENTER, 2.5, b"Q", SAVE], cwd=subprocess_dir, env=picker_env)
 check("Ctrl+P accepts the query before the file list is ready", open(os.path.join(subprocess_dir, "zzz_target.txt")).read(), "Qtarget\n")
-KW = b"38;2;198;120;221"
-o = session({"h.rs": "fn main() {}\n"}, [1.5])
+# Sidebar: width, side and mouse drag. The marker shows where the editor text starts.
+SB = {"XDG_CONFIG_HOME": os.path.join(WORK, "sbcfg")}
+os.makedirs(os.path.join(SB["XDG_CONFIG_HOME"], "zen"), exist_ok=True)
+def sidebar_config(text):
+    open(os.path.join(SB["XDG_CONFIG_HOME"], "zen", "config.toml"), "w").write(text)
+sidebar_config("")
+base = col_of(session({"m.txt": "MARKER_Q\n"}, [0.3], env=SB), "MARKER_Q")
+check("Sidebar: the editor starts after the sidebar", base > 28, True)
+out = session({"m.txt": "MARKER_Q\n"}, [b"\x1b[<0;28;5M", b"\x1b[<32;41;5M", b"\x1b[<0;41;5m", 0.3], env=SB)
+check("Sidebar: drag the border to make it wider", col_of(out, "MARKER_Q") - base, 13)
+out = session({"m.txt": "MARKER_Q\n"}, [b"\x1b.", 0.3], env=SB)
+check("Sidebar: Alt+. makes it wider", col_of(out, "MARKER_Q") - base, 4)
+out = session({"m.txt": "MARKER_Q\n"}, [b"\x1b,", 0.3], env=SB)
+check("Sidebar: Alt+, makes it narrower", col_of(out, "MARKER_Q") - base, -4)
+sidebar_config('sidebar_side = "right"\nsidebar_width = 30\n')
+out = session({"m.txt": "MARKER_Q\n"}, [0.3], env=SB)
+check("Sidebar: on the right, the editor starts at the left edge", 0 <= col_of(out, "MARKER_Q") < 8, True)
+check("Sidebar: on the right, the files are on the right", any("m.txt" in r and r.index("m.txt") >= 68 for r in screen(out)), True)
+sidebar_config("")
+
+# New files and folders.
+ALT_N = b"\x1bn"
+for leftover in ("brand-new.txt", "made-folder", "deep"):
+    target = os.path.join(WORK, leftover)
+    if os.path.isdir(target):
+        shutil.rmtree(target)
+    elif os.path.exists(target):
+        os.remove(target)
+session({"m.txt": "x\n"}, [ALT_N, b"brand-new.txt", ENTER, b"hello", SAVE])
+check("New file: Alt+N makes a file that opens and saves", open(os.path.join(WORK, "brand-new.txt")).read(), "hello")
+out = session({"m.txt": "x\n"}, [ALT_N, b"m.txt", ENTER, 0.2])
+check("New file: an existing name is refused", b"exists already" in plain(out), True)
+session({"m.txt": "x\n"}, [CTRL("k"), b"new folder", ENTER, b"made-folder", ENTER, 0.2])
+check("New folder: the palette makes a folder", os.path.isdir(os.path.join(WORK, "made-folder")), True)
+session({"m.txt": "x\n"}, [ALT_N, b"deep/er/f.txt", ENTER, b"in", SAVE])
+check("New file: folders in the name are made", open(os.path.join(WORK, "deep", "er", "f.txt")).read(), "in")
+out = session({"m.txt": "x\n"}, [ALT_N, b"../escape.txt", ENTER, 0.2])
+check("New file: a name outside the folder is refused", (b"inside" in out and b"folder" in out, os.path.exists(os.path.join(WORK, "..", "escape.txt"))), (True, False))
+
+# The start menu.
+L = os.path.join(WORK, "launch")
+os.makedirs(os.path.join(L, "sub"), exist_ok=True)
+os.makedirs(os.path.join(L, "state", "zen"), exist_ok=True)
+open(os.path.join(L, "state", "zen", "tutorial-seen"), "w").write("")
+for name in ("alpha.md", "beta.txt", os.path.join("sub", "inner.txt")):
+    open(os.path.join(L, name), "w").write("text\n")
+for stale in ("fresh.md",):
+    if os.path.exists(os.path.join(L, stale)):
+        os.remove(os.path.join(L, stale))
+lenv = {"XDG_STATE_HOME": os.path.join(L, "state"), "XDG_CONFIG_HOME": os.path.join(L, "cfg")}
+def menu(keys=(), **kw):
+    return session({}, list(keys) + [0.2], cwd=kw.pop("cwd", L), env=lenv, noargs=True, **kw)
+rows = screen(menu())
+text = "\n".join(rows)
+check("Menu: shows a greeting and the search box", ("Good morning" in text or "Good afternoon" in text or "Good evening" in text) and "Search, or type a path" in text, True)
+check("Menu: lists the folder", all(w in text for w in ("In this folder", "alpha.md", "beta.txt", "sub/")), True)
+check("Menu: has no session row without a session", "Continue where you stopped" not in text, True)
+session({}, [b"bet", ENTER, b"Z", SAVE], cwd=L, env=lenv, noargs=True)
+check("Menu: type to search, Enter opens the file", open(os.path.join(L, "beta.txt")).read(), "Ztext\n")
+text = "\n".join(screen(menu()))
+check("Menu: the open folder is not in Recent", "launch" not in text.split("In this folder")[0], True)
+OTHER = os.path.join(WORK, "other-project")
+os.makedirs(OTHER, exist_ok=True)
+text = "\n".join(screen(menu(cwd=OTHER)))
+check("Menu: a folder where a file was opened is in Recent", "Recent" in text and "launch" in text.split("In this folder")[0], True)
+text = "\n".join(screen(session({}, [ENTER, 0.6], cwd=OTHER, env=lenv, noargs=True)))
+check("Menu: Enter on a recent folder opens it with its last session", "Ztext" in text and "beta.txt" in text, True)
+text = "\n".join(screen(session({}, [os.path.join(L, "sub").encode(), ENTER, 0.6], cwd=OTHER, env=lenv, noargs=True)))
+check("Menu: a typed folder path opens that folder", "inner.txt" in text and "alpha.md" not in text, True)
+text = "\n".join(screen(menu()))
+check("Menu: the last session is the first row", "Continue where you stopped" in text and "1 file" in text, True)
+session({}, [b"fresh.md", ENTER, b"hi", SAVE], cwd=L, env=lenv, noargs=True)
+check("Menu: a new name makes a file", open(os.path.join(L, "fresh.md")).read(), "hi")
+text = "\n".join(screen(menu([DOWN, ENTER])))  # row 0 is the session, row 1 is the first folder entry (state/)
+check("Menu: Down and Enter choose the second row", "\uf07c state" in text, True)
+text = "\n".join(screen(menu([ESC])))
+check("Menu: Esc opens an empty editor", "untitled" in text and "In this folder" not in text, True)
+text = "\n".join(screen(session({}, [0.2], cwd=L, env=lenv, args=["."])))
+check("Menu: `zen .` shows the menu of the folder", "In this folder" in text and "alpha.md" in text, True)
+text = "\n".join(screen(session({}, [0.2], cwd=WORK, env=lenv, args=[os.path.join(L, "sub")])))
+check("Menu: `zen folder` opens that folder", "inner.txt" in text and "alpha.md" not in text, True)
+G = os.path.join(WORK, "launch-git")
+os.makedirs(os.path.join(G, "state", "zen"), exist_ok=True)
+open(os.path.join(G, "state", "zen", "tutorial-seen"), "w").write("")
+for name in ("tracked.md", "clean.md"):
+    open(os.path.join(G, name), "w").write("a\n")
+def git(*a):
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], cwd=G, capture_output=True)
+git("init", "-q"); git("add", "tracked.md", "clean.md"); git("commit", "-qm", "i")
+open(os.path.join(G, "tracked.md"), "w").write("changed\n")
+open(os.path.join(G, "fresh.md"), "w").write("new\n")
+genv = {"XDG_STATE_HOME": os.path.join(G, "state"), "XDG_CONFIG_HOME": os.path.join(G, "cfg")}
+grows = screen(session({}, [1.0], cwd=G, env=genv, noargs=True))
+row = lambda name: next((r.rstrip() for r in grows if name in r), "")
+check("Menu: Git marks a changed file", row("tracked.md").endswith("●"), True)
+check("Menu: Git marks a new file", row("fresh.md").endswith("+"), True)
+check("Menu: Git leaves a clean file unmarked", row("clean.md").endswith("clean.md"), True)
+session({}, [CTRL("q")], cwd=L, env=lenv, noargs=True)
+text = "\n".join(screen(menu()))
+check("Menu: quitting from the menu keeps the session", "Continue where you stopped" in text, True)
+text = "\n".join(screen(menu([b"sub", ENTER])))
+check("Menu: Enter on a folder shows it in the sidebar", "inner.txt" in text, True)
+RIGHT, LEFT = b"\x1b[C", b"\x1b[D"
+text = "\n".join(screen(menu([DOWN, DOWN, RIGHT])))  # row 0 is the session, then state/ and sub/
+check("Menu: Right goes into a folder", "inner.txt" in text and "alpha.md" not in text, True)
+text = "\n".join(screen(menu([b"sub", ENTER, ESC])))
+check("Menu: Enter on a folder opens it as the project", "inner.txt" in text and "sub" in text.split("\n")[0], True)
+text = "\n".join(screen(menu([DOWN, DOWN, RIGHT, LEFT])))
+check("Menu: Left comes back to the parent folder", "alpha.md" in text, True)
+text = "\n".join(screen(menu([LEFT])))
+check("Menu: Left goes above the project folder", "alpha.md" not in text and os.path.basename(L) in text, True)
+text = "\n".join(screen(session({}, [CTRL("k"), b"run target", ENTER, DOWN, ENTER, 0.3], cwd=L, env=lenv, args=["."])))
+check("Run: the palette picks a target", "Run target:" in text or "▾" in text, True)
+text = "\n".join(screen(session({"a.py": "print(1)\n"}, [CTRL("p"), b"a.py", ENTER, 0.4], cwd=WORK, env=lenv, args=["."])))
+check("Run: the top bar shows the target of the file", "python3 a.py" in text, True)
+text = "\n".join(screen(session({"m.txt": "x\n"}, [ESC, 0.2], args=["."])))
+check("Welcome: an empty editor shows the project and keys", "Open a file" in text and "Ctrl+P" in text, True)
+os.makedirs(os.path.join(WORK, "sub2"), exist_ok=True)
+open(os.path.join(WORK, "sub2", "n.txt"), "w").write("hi")
+text = "\n".join(screen(session({}, [CTRL("p"), b"n.txt", ENTER, 0.4], args=["."])))
+check("Path line: the file name is from the project folder", "sub2 › n.txt" in text and WORK not in text, True)
+check("Status bar: no path", "sub2/n.txt" not in text.split("\n")[-1], True)
+# The close button is the last cell group of the top bar (row 1). A click at its middle quits.
+def close_click(modified):
+    keys = ([ESC, b"x"] if modified else [ESC]) + [b"\x1b[<0;%d;1M" % 98, 0.4]
+    return session({}, keys, args=["."])
+out = close_click(False)
+check("Close button: a click on it quits the editor", b"\x1b[?1049l" in out, True)
+os.makedirs(os.path.join(WORK, "tcfg", "zen"), exist_ok=True)
+open(os.path.join(WORK, "tcfg", "zen", "config.toml"), "w").write('theme = "terminal"\n')
+tenv = {"XDG_CONFIG_HOME": os.path.join(WORK, "tcfg")}
+o = session({"t.txt": "x\n"}, [0.5], env=dict(tenv, ZEN_BG="#1e1e2e"))
+check("Terminal theme: the sidebar and bars are darker than the terminal background", b"48;2;23;23;36" in o, True)
+check("Terminal theme: the editor keeps the terminal background", b"48;2;30;30;46" not in o, True)
+o = session({"t.txt": "x\n"}, [0.5], env=tenv)
+check("Terminal theme: without the background of the terminal there is no tint", b"48;2;" not in o, True)
+text = "\n".join(screen(session({"long.txt": "".join(f"line {i}\n" for i in range(200)), "g.py": "def f():\n        return 1\n"}, [CTRL("p"), b"long.txt", ENTER, 0.4], args=["."])))
+check("Scrollbar: a long file shows a thumb", "┃" in text, True)
+text = "\n".join(screen(session({}, [CTRL("p"), b"g.py", ENTER, 0.4], args=["."])))
+check("Indent guides: a deep indent shows a guide", "│" in text.split("return")[0].split("\n")[-1][27:], True)
+out = session({}, [b"\x1b[<35;5;1M", 0.2], args=["."])
+check("Hover: moving the mouse redraws", b"\x1b[" in out, True)
+
+KW = b"38;2;198;120;221"  # the keyword colour of the zen-dark theme
+os.makedirs(os.path.join(WORK, "dark", "zen"), exist_ok=True)
+open(os.path.join(WORK, "dark", "zen", "config.toml"), "w").write('theme = "zen-dark"\n')
+denv = {"XDG_CONFIG_HOME": os.path.join(WORK, "dark")}
+o = session({"h.rs": "fn main() {}\n"}, [1.5], env=denv)
 check("Rust keywords are coloured", KW in o, True)
-o = session({"large.rs": "fn main() {}\n" + "// padding for a large source file\n" * 32000}, [1.5])
+o = session({"large.rs": "fn main() {}\n" + "// padding for a large source file\n" * 32000}, [1.5], env=denv)
 check("Large Rust files have syntax colours", KW in o, True)
-o = session({"h.txt": "fn main() {}\n"}, [])
+o = session({"h.txt": "fn main() {}\n"}, [], env=denv)
 check("plain text has no syntax colour", KW in o, False)
+# The terminal theme uses the palette of the terminal: ANSI colours, no fixed RGB colours.
+os.makedirs(os.path.join(WORK, "tcfg", "zen"), exist_ok=True)
+open(os.path.join(WORK, "tcfg", "zen", "config.toml"), "w").write('theme = "terminal"\n')
+tenv = {"XDG_CONFIG_HOME": os.path.join(WORK, "tcfg")}
+o = session({"h.rs": "fn main() {}\n"}, [1.5], env=tenv)
+check("Terminal theme: keywords use the ANSI palette", b"38;5;5" in o, True)
+check("Terminal theme: no fixed RGB colours", b"38;2;" not in o and b"48;2;" not in o, True)
+o = session({"h.rs": "fn main() {}\n"}, [1.5], env={"XDG_CONFIG_HOME": os.path.join(WORK, "nocfg")})
+check("Default theme: the terminal theme", b"38;5;5" in o and b"48;2;" not in o, True)
+o = session({"h.rs": "fn main() {}\n"}, [1.5], env=denv)
+check("zen-dark theme: layered backgrounds", b"48;2;40;44;52" in o and b"48;2;33;37;43" in o, True)
 os.makedirs(os.path.join(WORK, "cfg", "zen"), exist_ok=True)
 open(os.path.join(WORK, "cfg", "zen", "config.toml"), "w").write('theme = "mono"\ntab_size = 2\nauto_pairs = false\n')
 env = {"XDG_CONFIG_HOME": os.path.join(WORK, "cfg")}
@@ -128,7 +322,7 @@ session({"a.txt": ""}, [b"{", ENTER, b"x", SAVE]); check("auto pair and auto ind
 session({"a.txt": ""}, [b"f(a[1])", SAVE]); check("closing brackets are skipped", rd(), "f(a[1])")
 session({"a.txt": ""}, [b"{", b"\x7f", b"x", SAVE]); check("backspace removes an empty pair", rd(), "x")
 o = session({"a.txt": "x"}, [CTRL("k"), b"theme", ENTER])
-check("theme command shows its name", b"zen-light" in o, True)
+check("theme command shows its name", b"zen-dark" in o, True)
 import json
 import subprocess
 G = os.path.join(WORK, "gitproj"); shutil.rmtree(G, ignore_errors=True); os.makedirs(G)
@@ -136,17 +330,17 @@ sh = lambda *a: subprocess.run(a, cwd=G, check=True, capture_output=True)
 sh("git", "init", "-q"); sh("git", "config", "user.email", "t@t"); sh("git", "config", "user.name", "t")
 open(os.path.join(G, "f.txt"), "w").write("a\nb\nc\n"); open(os.path.join(G, "g.txt"), "w").write("g\n")
 sh("git", "add", "."); sh("git", "commit", "-qm", "init")
-o = session({"f.txt": "a\nb\nc\n"}, [b"x", SAVE, b"\x1b[B\x1b[B", b"\x1b[F", b"y", SAVE], cwd=G)
+o = session({"f.txt": "a\nb\nc\n"}, [b"x", SAVE, b"\x1b[B\x1b[B", b"\x1b[F", b"y", SAVE], cwd=G, env=tenv)
 check("modified line gets a gutter mark", "▎".encode() in o, True)
-check("modified colour is used", b"38;2;229;192;123" in o, True)
+check("modified colour is used", b"38;5;3" in o, True)
 o = session({"f.txt": "a\nb\nc\n"}, [], cwd=G)
 check("clean file has no gutter mark", "▎".encode() in o, False)
 o = session({"f.txt": "a\nb\nc\n"}, [b"x", 0.6], cwd=G)
 check("Unsaved edits get a gutter mark", "▎".encode() in o, True)
 check("Git marks do not save edits", open(os.path.join(G, "f.txt")).read(), "a\nb\nc\n")
 open(os.path.join(G, "new.txt"), "w").write("n\n")
-o = session({"f.txt": "a\nb\nc\n"}, [], cwd=G)
-check("untracked file is green in the sidebar", b"38;2;152;195;121" in o, True)
+o = session({"f.txt": "a\nb\nc\n"}, [], cwd=G, env=tenv)
+check("untracked file is green in the sidebar", b"38;5;2" in o, True)
 P = os.path.join(WORK, "sproj"); shutil.rmtree(P, ignore_errors=True); os.makedirs(P)
 open(os.path.join(P, "a.txt"), "w").write("alpha\nneedle here\n"); open(os.path.join(P, "b.txt"), "w").write("beta\n")
 session({"b.txt": "beta\n"}, [CTRL("t"), b"needle", ENTER, b"\x1b[B" if False else b"", ENTER, b"Z", SAVE], cwd=P)
@@ -156,13 +350,17 @@ check("project search shows no match", b"no match" in o, True)
 S = os.path.join(WORK, "sess"); shutil.rmtree(S, ignore_errors=True); os.makedirs(S)
 senv = {"XDG_STATE_HOME": os.path.join(S, "state"), "XDG_CONFIG_HOME": os.path.join(S, "cfg")}
 open(os.path.join(S, "x.txt"), "w").write("lineX one\nlineX two\n")
-o = session({"x.txt": "lineX one\nlineX two\n"}, [], cwd=S, env=senv, noargs=True)
-check("first start shows the tutorial", b"Welcome to Zen" in plain(o), True)
-o = session({"x.txt": "lineX one\nlineX two\n"}, [], cwd=S, env=senv, noargs=True)
-check("the tutorial is shown once", b"Welcome to Zen" in plain(o), False)
+rows = "\n".join(screen(session({"x.txt": "lineX one\nlineX two\n"}, [0.2], cwd=S, env=senv, noargs=True)))
+check("first start shows the menu with the tour", "Search, or type a path" in rows and "Take the tour" in rows, True)
+o = session({"x.txt": "lineX one\nlineX two\n"}, [0.2], cwd=S, env=senv, noargs=True)
+check("the tour is offered once", "Take the tour" in "\n".join(screen(o)), False)
+try: os.remove(os.path.join(S, "state", "zen", "tutorial-seen"))
+except OSError: pass
+o = session({"x.txt": "lineX one\nlineX two\n"}, [ENTER, 0.2], cwd=S, env=senv, noargs=True)
+check("the tour row opens the tutorial", b"Welcome to Zen" in plain(o), True)
 session({"x.txt": "lineX one\nlineX two\n"}, [CTRL("p"), b"x.tx", ENTER, b"\x1b[B"], cwd=S, env=senv, noargs=True)
-o = session({"x.txt": "lineX one\nlineX two\n"}, [], cwd=S, env=senv, noargs=True)
-check("the last session is restored", b"lineX two" in plain(o), True)
+o = session({"x.txt": "lineX one\nlineX two\n"}, [ENTER], cwd=S, env=senv, noargs=True)
+check("the last session is restored from the menu", b"lineX two" in plain(o), True)
 o = session({"x.txt": "lineX one\nlineX two\n"}, [CTRL("k"), b"tutorial", ENTER], cwd=S, env=senv)
 check("the tutorial command works", b"Welcome to Zen" in plain(o), True)
 if shutil.which("gopls") and shutil.which("go"):
@@ -174,7 +372,7 @@ if shutil.which("gopls") and shutil.which("go"):
     o = session({"main.go": GOSRC}, [4])
     p = plain(o)
     check("LSP: the server starts", b"LSP: on" in p, True)
-    check("LSP: a problem is counted", b"E1" in p, True)
+    check("LSP: a problem is counted", b"1 error" in p, True)
     check("LSP: the problem message shows on its line", b"cannot use" in p, True) if False else None
     o = session({"main.go": GOSRC}, [4, CTRL("g"), b"10", ENTER, 0.3])
     check("LSP: the message shows when the cursor is on the line", b"cannot use" in plain(o), True)
@@ -252,13 +450,13 @@ def read_test():
     with open(file, "rb") as source:
         return source.read()
 
-# The gutter takes five cells. The tab, CJK glyph, accented letter and emoji take nine.
+# The gutter takes six cells. The top bar, the tabs and the path line take three rows. The tab, CJK glyph, accented letter and emoji take nine.
 wide = "\t中e\u0301🙂z"
 right = b"\x1b[C"
 out = session({"test.txt": wide}, [right * 5], cwd=H, env=henv)
-check("Display: cursor uses screen cells", b"\x1b[2;15H" in out, True)
-click = lambda col: f"\x1b[<0;{col};2M".encode()
-session({"test.txt": wide}, [click(15), b"X", SAVE], cwd=H, env=henv)
+check("Display: cursor uses screen cells", b"\x1b[4;16H" in out, True)
+click = lambda col: f"\x1b[<0;{col};4M".encode()
+session({"test.txt": wide}, [click(16), b"X", SAVE], cwd=H, env=henv)
 check("Display: mouse uses screen cells", read_test().decode(), "\t中e\u0301🙂Xz")
 
 original = b"intact\n"
