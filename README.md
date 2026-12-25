@@ -102,7 +102,7 @@ The release binary is about 10 MB. It contains the grammars and the Lua engine.
 - Language servers that require full sync get the whole text on each update.
 - Recovery cannot include edits after the last recovery write. A recovered tab asks before it overwrites an existing file.
 - Plugins are trusted code. They can use `io` and `os`.
-- The editor is tested on macOS. Linux should work. It has not been tried on Windows.
+- The editor is tested on macOS and Linux x86_64. Windows remains untested.
 
 ## Layout
 

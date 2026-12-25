@@ -323,6 +323,18 @@ with open(os.path.join(H, "large.txt"), "rb") as source:
     check("File edges: edit and save 100 MB in the editor",
           source.read(18) == b"Xlarge-file-start\n" and os.fstat(source.fileno()).st_size > 100_000_000, True)
 
+kenv = {**henv, "TERM": "xterm-kitty", "TERM_PROGRAM": "", "TMUX": "", "STY": ""}
+out = session({"test.txt": "alpha beta"}, [b"\x1b[112;6u", b"X", SAVE], cwd=H, env=kenv)
+check("Keyboard: push and pop the kitty flags", b"\x1b[>1u" in out and b"\x1b[<1u" in out, True)
+check("Keyboard: Ctrl+Shift+P does not open the file picker", read_test(), b"Xalpha beta")
+session({"test.txt": "alpha beta"}, [b"\x1b[F", b"\x1b[104;5u", SAVE], cwd=H, env=kenv)
+check("Keyboard: kitty Ctrl+H does not delete text", read_test(), b"alpha beta")
+session({"test.txt": "alpha beta"}, [b"\x1b[F", b"\x1b[127;5u", SAVE], cwd=H, env=kenv)
+check("Keyboard: kitty Ctrl+Backspace deletes a word", read_test(), b"alpha ")
+legacy = {**henv, "TERM": "xterm-256color", "TERM_PROGRAM": ""}
+out = session({"test.txt": "alpha beta"}, [b"\x1b[F", b"\x08", SAVE], cwd=H, env=legacy)
+check("Keyboard: legacy Ctrl+H still acts as Backspace", b"\x1b[>1u" not in out and read_test() == b"alpha bet", True)
+
 print("hints on screen:", b"Ctrl+K commands" in session({"a.txt": "a\n"}, []))
 print("FAILED" if fails else "ALL PASSED")
 sys.exit(1 if fails else 0)

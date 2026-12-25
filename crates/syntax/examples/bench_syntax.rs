@@ -1,4 +1,4 @@
-//! Speed check. Run: `cargo run --release -p zen-syntax --example bench`
+//! Speed check. Run: `cargo run --release -p zen-syntax --example bench_syntax`
 
 use std::time::Instant;
 use zen_syntax::{Lang, highlight};

@@ -23,6 +23,7 @@ pub(super) enum Cmd {
     MoveDown,
     Indent,
     Unindent,
+    DeleteWordLeft,
     ToggleSidebar,
     FocusSidebar,
     PrevTab,
@@ -61,6 +62,7 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
     (Cmd::MoveDown, "Move line down", "Alt+Down"),
     (Cmd::Indent, "Indent lines", "Tab"),
     (Cmd::Unindent, "Unindent lines", "Shift+Tab"),
+    (Cmd::DeleteWordLeft, "Delete word left", "Ctrl+Backspace"),
     (Cmd::NewTab, "New tab", "Ctrl+N"),
     (Cmd::CloseTab, "Close tab", "Ctrl+W"),
     (Cmd::PrevTab, "Previous tab", "Ctrl+PageUp"),
@@ -98,6 +100,7 @@ impl Cmd {
                 | MoveDown
                 | Indent
                 | Unindent
+                | DeleteWordLeft
                 | Definition
                 | Hover
                 | Complete
@@ -120,7 +123,8 @@ fn key_cmd(k: &KeyEvent) -> Option<Cmd> {
         KeyCode::Down if alt => Cmd::MoveDown,
         KeyCode::PageUp if ctrl => Cmd::PrevTab,
         KeyCode::PageDown if ctrl => Cmd::NextTab,
-        KeyCode::Char(c) if ctrl => match c {
+        KeyCode::Backspace if ctrl || alt => Cmd::DeleteWordLeft,
+        KeyCode::Char(c) if ctrl && !k.modifiers.contains(KeyModifiers::SHIFT) => match c {
             'q' => Cmd::Quit,
             's' => Cmd::Save,
             'c' => Cmd::Copy,
@@ -149,9 +153,13 @@ fn key_cmd(k: &KeyEvent) -> Option<Cmd> {
 }
 
 impl App {
-    pub(super) fn on_key(&mut self, k: KeyEvent) {
+    pub(super) fn on_key(&mut self, mut k: KeyEvent) {
         if k.kind != KeyEventKind::Press {
             return;
+        }
+        if !self.keyboard_enhanced && k.code == KeyCode::Char('h') && k.modifiers == KeyModifiers::CONTROL {
+            k.code = KeyCode::Backspace;
+            k.modifiers = KeyModifiers::NONE;
         }
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         let alt = k.modifiers.contains(KeyModifiers::ALT);
@@ -193,7 +201,6 @@ impl App {
             KeyCode::Enter => b.insert_newline(&unit),
             KeyCode::Tab if b.selected_text().is_some_and(|t| t.contains('\n')) => b.indent_lines(&unit),
             KeyCode::Tab => b.insert_str(&unit),
-            KeyCode::Backspace if ctrl || alt => b.delete_word_left(),
             KeyCode::Left if ctrl || alt => b.word_left(shift),
             KeyCode::Right if ctrl || alt => b.word_right(shift),
             KeyCode::Backspace => b.backspace(),
@@ -246,6 +253,7 @@ impl App {
             }
             Cmd::Undo => self.doc().buf.undo(),
             Cmd::Redo => self.doc().buf.redo(),
+            Cmd::DeleteWordLeft => self.doc().buf.delete_word_left(),
             Cmd::SelectAll => self.doc().buf.select_all(),
             Cmd::Duplicate => self.doc().buf.duplicate_lines(),
             Cmd::MoveUp => self.doc().buf.move_lines_up(),

@@ -21,7 +21,7 @@ use ratatui::{
         execute,
         event::{
             self, DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste, EnableFocusChange, EnableMouseCapture,
-            Event, MouseEventKind,
+            Event, KeyboardEnhancementFlags, MouseEventKind, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
         },
     },
     layout::Rect,
@@ -131,6 +131,7 @@ struct App {
     sel: usize,
     sidebar: bool,
     focus: Focus,
+    keyboard_enhanced: bool,
     msg: String,
     confirm: bool, // a destructive key waits for a second press
     save_confirm: Option<(u64, Option<zen_core::storage::Revision>)>,
@@ -176,6 +177,7 @@ impl App {
             sel: 0,
             sidebar: cfg.sidebar,
             focus: Focus::Editor,
+            keyboard_enhanced: false,
             msg: String::new(),
             confirm: false,
             save_confirm: None,
@@ -708,6 +710,9 @@ fn lsp_path(d: &Doc) -> Option<PathBuf> {
 fn run(term: &mut DefaultTerminal, app: &mut App) -> io::Result<()> {
     // The first frame comes before git, the language server and the highlighter start.
     term.draw(|f| app.draw(f))?;
+    if enhanced_keyboard() {
+        app.keyboard_enhanced = execute!(io::stdout(), PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)).is_ok();
+    }
     app.disk = Some(disk::Worker::start(&app.root));
     app.disk_pending += 1;
     app.load_plugins();
@@ -733,6 +738,18 @@ fn run(term: &mut DefaultTerminal, app: &mut App) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+fn enhanced_keyboard() -> bool {
+    let term = std::env::var("TERM").unwrap_or_default();
+    let program = std::env::var("TERM_PROGRAM").unwrap_or_default();
+    // Crossterm's probe can wait two seconds while it owns the input lock.
+    // Use known terminal identifiers so unsupported terminals can take input at once.
+    cfg!(unix) && !term.starts_with("tmux") && !term.starts_with("screen") && term != "dumb"
+        && std::env::var_os("TMUX").is_none_or(|v| v.is_empty())
+        && std::env::var_os("STY").is_none_or(|v| v.is_empty())
+        && (matches!(term.as_str(), "xterm-kitty" | "xterm-ghostty" | "wezterm")
+            || matches!(program.as_str(), "kitty" | "ghostty" | "WezTerm"))
 }
 
 fn main() -> io::Result<()> {
@@ -764,6 +781,9 @@ fn main() -> io::Result<()> {
     let mut term = ratatui::init();
     execute!(io::stdout(), EnableMouseCapture, EnableBracketedPaste, EnableFocusChange)?;
     let res = run(&mut term, &mut app);
+    if app.keyboard_enhanced {
+        let _ = execute!(io::stdout(), PopKeyboardEnhancementFlags);
+    }
     let _ = execute!(io::stdout(), DisableMouseCapture, DisableBracketedPaste, DisableFocusChange);
     ratatui::restore();
     if remember {
