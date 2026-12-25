@@ -1,8 +1,8 @@
-//! Speed check. Run: `cargo run --release -p zen-core --example bench`
+//! Speed check. Run: `cargo run --release -p zein-core --example bench`
 //! Each line shows the time of one operation. Compare the numbers before and after a change.
 
 use std::time::Instant;
-use zen_core::Buffer;
+use zein_core::Buffer;
 
 fn time<T>(name: &str, runs: u32, mut f: impl FnMut() -> T) {
     let start = Instant::now();
@@ -16,7 +16,7 @@ fn main() {
     // 100 MB file of short lines, and one 1 MB line (a minified file).
     let lines = "let value = compute(a, b, c); // some code\n".repeat(2_400_000);
     let long = "x".repeat(1_000_000);
-    let dir = std::env::temp_dir().join(format!("zen-bench-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("zein-bench-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let (big, one) = (dir.join("big.txt"), dir.join("one.txt"));
     std::fs::write(&big, &lines).unwrap();
@@ -42,7 +42,7 @@ fn main() {
     time("find, no match, 100 MB (worst case)", 1, || {
         b.find("zzz_not_here", 0, true)
     });
-    let re = zen_core::regex("zzz_not_[a-z]+").unwrap();
+    let re = zein_core::regex("zzz_not_[a-z]+").unwrap();
     time("regex find, no match, 100 MB", 1, || {
         b.find_regex(&re, 0, true)
     });
@@ -50,7 +50,7 @@ fn main() {
         b.find("compute", 1_000_000, true)
     });
     time("fuzzy score of one path", 10000, || {
-        zen_core::fuzzy::score("src/mn", "crates/tui/src/main.rs")
+        zein_core::fuzzy::score("src/mn", "crates/tui/src/main.rs")
     });
 
     let mut l = Buffer::open(&one).unwrap();

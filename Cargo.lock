@@ -2007,7 +2007,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
-name = "zen-core"
+name = "zein-core"
 version = "0.1.0"
 dependencies = [
  "regex",
@@ -2016,21 +2016,21 @@ dependencies = [
 ]
 
 [[package]]
-name = "zen-lsp"
+name = "zein-lsp"
 version = "0.1.0"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
-name = "zen-plugin"
+name = "zein-plugin"
 version = "0.1.0"
 dependencies = [
  "mlua",
 ]
 
 [[package]]
-name = "zen-syntax"
+name = "zein-syntax"
 version = "0.1.0"
 dependencies = [
  "tree-sitter",
@@ -2048,7 +2048,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "zen-tui"
+name = "zein-tui"
 version = "0.1.0"
 dependencies = [
  "libc",
@@ -2057,10 +2057,10 @@ dependencies = [
  "tempfile",
  "unicode-segmentation",
  "unicode-width",
- "zen-core",
- "zen-lsp",
- "zen-plugin",
- "zen-syntax",
+ "zein-core",
+ "zein-lsp",
+ "zein-plugin",
+ "zein-syntax",
 ]
 
 [[package]]

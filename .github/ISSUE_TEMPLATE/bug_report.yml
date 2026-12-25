@@ -1,5 +1,5 @@
 name: Bug report
-description: Report a problem in Zen Editor
+description: Report a problem in Zein Editor
 labels: [bug]
 body:
   - type: textarea

@@ -1,6 +1,6 @@
 //! The open files of a project, saved when the editor quits and restored at the next start.
 //!
-//! One file per folder: `$XDG_STATE_HOME/zen/sessions/<folder>-<hash>`, or under `~/.local/state`.
+//! One file per folder: `$XDG_STATE_HOME/zein/sessions/<folder>-<hash>`, or under `~/.local/state`.
 //! The first line is `active N`. Each other line is `line TAB column TAB scroll TAB path`.
 
 use std::{
@@ -70,7 +70,7 @@ pub fn state_dir() -> Option<PathBuf> {
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local").join("state")))?;
-    Some(base.join("zen"))
+    Some(base.join("zein"))
 }
 
 pub(super) fn file_name(cwd: &Path) -> String {

@@ -1,6 +1,6 @@
 # Config file
 
-The file is `~/.config/zen/config.toml`. If `XDG_CONFIG_HOME` is set, it is `$XDG_CONFIG_HOME/zen/config.toml`. Without the file, the editor uses the defaults. A bad line gives a message in the status bar at start. The editor ignores that line.
+The file is `~/.config/zein/config.toml`. If `XDG_CONFIG_HOME` is set, it is `$XDG_CONFIG_HOME/zein/config.toml`. Without the file, the editor uses the defaults. A bad line gives a message in the status bar at start. The editor ignores that line.
 
 The editor reads a small part of TOML: `key = value` lines, `[section]` headers and `#` comments. A value is a string in quotes, a number, `true`, `false` or a list of strings.
 
@@ -13,7 +13,7 @@ sidebar_side = "left" # "left" or "right"
 icons = true          # Nerd Font icons in the sidebar and the top bar. Set false without a Nerd Font
 sidebar_width = 28    # 10 to 80 columns. Drag the border or press Alt+. and Alt+, to change it
 auto_pairs = true     # add the closing bracket or quote
-theme = "terminal"    # terminal, zen-dark, zen-light or mono
+theme = "terminal"    # terminal, zein-dark, zein-light or mono
 
 [colors]              # change single colours: "#rrggbb"
 keyword = "#ff79c6"
@@ -26,7 +26,7 @@ args = []
 
 ## Themes
 
-`terminal` (default) uses only the 16 colours of your terminal palette, so the theme of your terminal shows through. If your terminal tells Zen its background colour (iTerm2, WezTerm, kitty, Ghostty, Alacritty, foot and VS Code do), the sidebar and the bars are a little darker than the editor. To set the colour yourself, start Zen with `ZEN_BG=#1e1e2e`. `zen-dark` and `zen-light` use fixed colours, with a different background for the editor, the sidebar and the bars. `mono` has no syntax colours. To try a theme without the file, press `Ctrl+K` and choose "Switch theme".
+`terminal` (default) uses only the 16 colours of your terminal palette, so the theme of your terminal shows through. If your terminal tells Zein its background colour (iTerm2, WezTerm, kitty, Ghostty, Alacritty, foot and VS Code do), the sidebar and the bars are a little darker than the editor. To set the colour yourself, start Zein with `ZEIN_BG=#1e1e2e`. `zein-dark` and `zein-light` use fixed colours, with a different background for the editor, the sidebar and the bars. `mono` has no syntax colours. To try a theme without the file, press `Ctrl+K` and choose "Switch theme".
 
 ## Colour names
 
@@ -35,9 +35,9 @@ args = []
 
 ## Language servers
 
-The language names are `rust`, `python`, `javascript`, `typescript`, `go` and `c`. Set `command` and `args` to use another server. To see the messages that the editor sends to a server, set the variable `ZEN_LSP_LOG=/path/to/file` before you start the editor.
+The language names are `rust`, `python`, `javascript`, `typescript`, `go` and `c`. Set `command` and `args` to use another server. To see the messages that the editor sends to a server, set the variable `ZEIN_LSP_LOG=/path/to/file` before you start the editor.
 
 ## Other files
 
-- Plugins: `~/.config/zen/plugins/*.lua`. See [PLUGINS.md](PLUGINS.md).
-- Sessions, the list of recent folders (`projects`) and the first-start mark: `~/.local/state/zen/` (or `$XDG_STATE_HOME/zen/`).
+- Plugins: `~/.config/zein/plugins/*.lua`. See [PLUGINS.md](PLUGINS.md).
+- Sessions, the list of recent folders (`projects`) and the first-start mark: `~/.local/state/zein/` (or `$XDG_STATE_HOME/zein/`).

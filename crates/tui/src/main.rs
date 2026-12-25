@@ -17,9 +17,9 @@ mod width;
 
 use config::Config;
 use overlay::{Completions, Overlay};
-use zen_core::{Buffer, fuzzy};
-use zen_lsp::{CompletionItem, Event as LspEvent, SyncKind};
-use zen_syntax::{Lang, lang_for_path};
+use zein_core::{Buffer, fuzzy};
+use zein_lsp::{CompletionItem, Event as LspEvent, SyncKind};
+use zein_syntax::{Lang, lang_for_path};
 use ratatui::{
     DefaultTerminal,
     backend::CrosstermBackend,
@@ -65,7 +65,7 @@ struct Doc {
     lsp_sent: Option<u64>, // text version that the language server has
     lsp_seen: u64,         // last text version that we looked at
     lsp_edit: Instant,     // when the text changed the last time
-    diags: Vec<zen_lsp::Diagnostic>,
+    diags: Vec<zein_lsp::Diagnostic>,
 }
 
 impl Doc {
@@ -143,7 +143,7 @@ struct App {
     keyboard_enhanced: bool,
     msg: String,
     confirm: bool, // a destructive key waits for a second press
-    save_confirm: Option<(u64, Option<zen_core::storage::Revision>)>,
+    save_confirm: Option<(u64, Option<zein_core::storage::Revision>)>,
     disk: Option<disk::Worker>,
     disk_pending: usize,
     checked_doc: Option<u64>,
@@ -152,7 +152,7 @@ struct App {
     next_backup: Instant,
     quit: bool,
     clip: String, // internal clipboard. The system clipboard is the fallback for paste only.
-    plugins: zen_plugin::Host,
+    plugins: zein_plugin::Host,
     panes: Vec<Pane>,
     pane: usize,            // the focused pane
     pane_rects: Vec<Rect>,  // where the panes were drawn
@@ -211,7 +211,7 @@ impl App {
             next_backup: Instant::now(),
             quit: false,
             clip: String::new(),
-            plugins: zen_plugin::Host::new(),
+            plugins: zein_plugin::Host::new(),
             panes: vec![Pane { id: 0, doc: 0, sx: 0, sy: 0 }],
             pane: 0,
             pane_rects: vec![],
@@ -284,10 +284,10 @@ impl App {
     }
 
     /// What the plugins can see of the active file.
-    fn snapshot(&self, i: usize) -> zen_plugin::Snapshot {
+    fn snapshot(&self, i: usize) -> zein_plugin::Snapshot {
         let d = &self.docs[i];
         let (line, col) = d.buf.line_col();
-        zen_plugin::Snapshot {
+        zein_plugin::Snapshot {
             text: d.buf.text(),
             selection: d.buf.selected_text(),
             path: d.buf.path.as_ref().map(|p| p.display().to_string()),
@@ -297,11 +297,11 @@ impl App {
     }
 
     /// Do what a plugin asked for.
-    fn apply(&mut self, i: usize, actions: Vec<zen_plugin::Action>) {
+    fn apply(&mut self, i: usize, actions: Vec<zein_plugin::Action>) {
         for a in actions {
             match a {
-                zen_plugin::Action::Insert(text) => self.docs[i].buf.paste(&text),
-                zen_plugin::Action::Notify(text) => self.msg = text,
+                zein_plugin::Action::Insert(text) => self.docs[i].buf.paste(&text),
+                zein_plugin::Action::Notify(text) => self.msg = text,
             }
         }
         if i == self.active {
@@ -489,7 +489,7 @@ impl App {
                     let state = if !lsp::exists(&cmd[0]) {
                         lsp::State::Missing(cmd[0].clone())
                     } else {
-                        match zen_lsp::Client::start(&cmd, &self.root) {
+                        match zein_lsp::Client::start(&cmd, &self.root) {
                             Ok(c) => lsp::State::Running(c),
                             Err(_) => lsp::State::Stopped(cmd[0].clone()),
                         }
@@ -569,7 +569,7 @@ impl App {
                     Some(loc) => {
                         self.open_file(loc.path.clone());
                         let b = &mut self.doc().buf;
-                        let col = zen_lsp::char_col(&b.line_text(loc.line.min(b.line_count() - 1)), loc.col);
+                        let col = zein_lsp::char_col(&b.line_text(loc.line.min(b.line_count() - 1)), loc.col);
                         b.set_cursor_at(loc.line, col, false);
                         self.follow_cursor();
                     }
@@ -599,7 +599,7 @@ impl App {
             return;
         };
         let (line, col) = d.buf.line_col();
-        let col = zen_lsp::utf16_col(&d.buf.line_text(line), col);
+        let col = zein_lsp::utf16_col(&d.buf.line_text(line), col);
         match self.servers.get_mut(lang.name()) {
             Some(lsp::State::Running(c)) if c.is_ready() => {
                 let id = match req {
@@ -633,7 +633,7 @@ impl App {
     fn next_problem(&mut self) {
         let d = &self.docs[self.active];
         let (l, c) = d.buf.line_col();
-        let mut spots: Vec<(usize, usize)> = d.diags.iter().map(|g| (g.line, zen_lsp::char_col(&d.buf.line_text(g.line.min(d.buf.line_count() - 1)), g.col))).collect();
+        let mut spots: Vec<(usize, usize)> = d.diags.iter().map(|g| (g.line, zein_lsp::char_col(&d.buf.line_text(g.line.min(d.buf.line_count() - 1)), g.col))).collect();
         spots.sort();
         match spots.iter().find(|&&p| p > (l, c)).or(spots.first()) {
             Some(&(line, col)) => {
@@ -802,8 +802,8 @@ fn run_outside(term: &mut DefaultTerminal, app: &mut App, program: &str, args: &
     println!("$ {program} {}\n", args.join(" "));
     let status = std::process::Command::new(program).args(args).current_dir(&app.root).status();
     match status {
-        Ok(s) => println!("\n[{s}] Press Enter to go back to Zen."),
-        Err(e) => println!("\nCannot start {program}: {e}. Press Enter to go back to Zen."),
+        Ok(s) => println!("\n[{s}] Press Enter to go back to Zein."),
+        Err(e) => println!("\nCannot start {program}: {e}. Press Enter to go back to Zein."),
     }
     let _ = io::stdin().read_line(&mut String::new());
     *term = ratatui::init();
@@ -832,7 +832,7 @@ fn main() -> io::Result<()> {
         // Relative file names are relative to the folder where the user typed the command.
         files = files.into_iter().map(|f| std::path::absolute(&f).unwrap_or(f)).collect();
         if let Err(e) = std::env::set_current_dir(&folder) {
-            eprintln!("zen: cannot open {}: {e}", folder.display());
+            eprintln!("zein: cannot open {}: {e}", folder.display());
             std::process::exit(1);
         }
     }

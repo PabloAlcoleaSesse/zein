@@ -1,6 +1,6 @@
-Welcome to Zen
+Welcome to Zein
 
-Zen is a fast text editor for the terminal. You do not need to learn
+Zein is a fast text editor for the terminal. You do not need to learn
 commands. Type to write text. There are no modes.
 
 THE THREE KEYS TO REMEMBER
@@ -27,7 +27,7 @@ TRY IT
 
 1. Press Ctrl+K and type "theme". Press Enter to change the colours.
 2. Press Ctrl+N to open a new tab. Type some text. Press Ctrl+S to save it.
-3. Press Ctrl+Q to quit. Zen opens your files again at the next start.
+3. Press Ctrl+Q to quit. Zein opens your files again at the next start.
 
-To change the settings, make the file ~/.config/zen/config.toml.
+To change the settings, make the file ~/.config/zein/config.toml.
 To read this page again, press Ctrl+K and choose "Open the tutorial".

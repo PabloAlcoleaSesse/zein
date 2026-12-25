@@ -23,22 +23,22 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
-      - run: cargo build --release --target ${{ matrix.target }} -p zen-tui
+      - run: cargo build --release --target ${{ matrix.target }} -p zein-tui
       - name: Package
         env:
           VERSION: ${{ github.ref_name }}
           TARGET: ${{ matrix.target }}
         run: |
           version=${VERSION//\//-}
-          name="zen-$version-$TARGET"
+          name="zein-$version-$TARGET"
           mkdir -- "$name"
-          cp "target/$TARGET/release/zen" README.md "$name"/
+          cp "target/$TARGET/release/zein" README.md "$name"/
           cp -r docs "$name"/
           tar czf "$name.tar.gz" "$name"
       - uses: actions/upload-artifact@v4
         with:
-          name: zen-${{ matrix.target }}
-          path: zen-*.tar.gz
+          name: zein-${{ matrix.target }}
+          path: zein-*.tar.gz
           if-no-files-found: error
 
   publish:
@@ -53,5 +53,5 @@ jobs:
           merge-multiple: true
       - uses: softprops/action-gh-release@v2
         with:
-          files: zen-*.tar.gz
+          files: zein-*.tar.gz
           fail_on_unmatched_files: true

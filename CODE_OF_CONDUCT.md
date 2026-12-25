@@ -60,7 +60,7 @@ representative at an online or offline event.
 
 Instances of abusive, harassing, or otherwise unacceptable behavior may be
 reported to the community leaders responsible for enforcement by opening an
-issue at https://github.com/PabloAlcoleaSesse/zen-editor/issues. If the report
+issue at https://github.com/PabloAlcoleaSesse/zein/issues. If the report
 must stay private, ask in the issue for a private way to talk, and do not put
 the details in the public issue.
 All complaints will be reviewed and investigated promptly and fairly.

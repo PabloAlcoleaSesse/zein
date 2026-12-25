@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""End-to-end checks. They run the real `zen` binary in a pseudo-terminal.
+"""End-to-end checks. They run the real `zein` binary in a pseudo-terminal.
 
-Run: python3 -I scripts/e2e.py "$PWD/target/release/zen"
+Run: python3 -I scripts/e2e.py "$PWD/target/release/zein"
 It needs python3 and git. The LSP checks also need go and gopls. Each check starts the editor,
 sends keys, quits, and then reads the files that the editor saved or the text that it drew.
 """
 import os, pty, resource, signal, subprocess, sys, time, select, struct, fcntl, termios, shutil, tempfile
 
-ZEN = os.path.abspath(sys.argv[1])
-WORK = tempfile.mkdtemp(prefix="zen-e2e-")
+ZEIN = os.path.abspath(sys.argv[1])
+WORK = tempfile.mkdtemp(prefix="zein-e2e-")
 # Never touch the real state or config of the person who runs the checks.
 os.environ["XDG_STATE_HOME"] = os.path.join(WORK, "xdg-state")
 os.environ["XDG_CONFIG_HOME"] = os.path.join(WORK, "xdg-config")
@@ -24,7 +24,7 @@ def session(files, keys, cwd=WORK, env=None, noargs=False, crash=False, save_lim
         if save_limit is not None:
             signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
             resource.setrlimit(resource.RLIMIT_FSIZE, (save_limit, save_limit))
-        os.execv(ZEN, [ZEN] + (args if args is not None else [] if noargs else list(files)[:1]))
+        os.execv(ZEIN, [ZEIN] + (args if args is not None else [] if noargs else list(files)[:1]))
     fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0))
     out = b""
     def pump(t=0.15):
@@ -141,17 +141,17 @@ check("the other file is not changed", open(os.path.join(subprocess_dir, "first.
 tools = os.path.join(subprocess_dir, ".tools")
 os.makedirs(tools)
 slow_git = os.path.join(tools, "git")
-open(slow_git, "w").write('#!/bin/sh\nif [ "$3" = ls-files ]; then sleep 1; fi\nexec "$ZEN_TEST_GIT" "$@"\n')
+open(slow_git, "w").write('#!/bin/sh\nif [ "$3" = ls-files ]; then sleep 1; fi\nexec "$ZEIN_TEST_GIT" "$@"\n')
 os.chmod(slow_git, 0o755)
-picker_env = {"PATH": tools + os.pathsep + os.environ["PATH"], "ZEN_TEST_GIT": shutil.which("git")}
+picker_env = {"PATH": tools + os.pathsep + os.environ["PATH"], "ZEIN_TEST_GIT": shutil.which("git")}
 open(os.path.join(subprocess_dir, "zzz_target.txt"), "w").write("target\n")
 session({"first.txt": "first\n"}, [CTRL("p"), b"zzz", ENTER, 2.5, b"Q", SAVE], cwd=subprocess_dir, env=picker_env)
 check("Ctrl+P accepts the query before the file list is ready", open(os.path.join(subprocess_dir, "zzz_target.txt")).read(), "Qtarget\n")
 # Sidebar: width, side and mouse drag. The marker shows where the editor text starts.
 SB = {"XDG_CONFIG_HOME": os.path.join(WORK, "sbcfg")}
-os.makedirs(os.path.join(SB["XDG_CONFIG_HOME"], "zen"), exist_ok=True)
+os.makedirs(os.path.join(SB["XDG_CONFIG_HOME"], "zein"), exist_ok=True)
 def sidebar_config(text):
-    open(os.path.join(SB["XDG_CONFIG_HOME"], "zen", "config.toml"), "w").write(text)
+    open(os.path.join(SB["XDG_CONFIG_HOME"], "zein", "config.toml"), "w").write(text)
 sidebar_config("")
 base = col_of(session({"m.txt": "MARKER_Q\n"}, [0.3], env=SB), "MARKER_Q")
 check("Sidebar: the editor starts after the sidebar", base > 28, True)
@@ -189,8 +189,8 @@ check("New file: a name outside the folder is refused", (b"inside" in out and b"
 # The start menu.
 L = os.path.join(WORK, "launch")
 os.makedirs(os.path.join(L, "sub"), exist_ok=True)
-os.makedirs(os.path.join(L, "state", "zen"), exist_ok=True)
-open(os.path.join(L, "state", "zen", "tutorial-seen"), "w").write("")
+os.makedirs(os.path.join(L, "state", "zein"), exist_ok=True)
+open(os.path.join(L, "state", "zein", "tutorial-seen"), "w").write("")
 for name in ("alpha.md", "beta.txt", os.path.join("sub", "inner.txt")):
     open(os.path.join(L, name), "w").write("text\n")
 for stale in ("fresh.md",):
@@ -225,12 +225,12 @@ check("Menu: Down and Enter choose the second row", "\uf07c state" in text, True
 text = "\n".join(screen(menu([ESC])))
 check("Menu: Esc opens an empty editor", "untitled" in text and "In this folder" not in text, True)
 text = "\n".join(screen(session({}, [0.2], cwd=L, env=lenv, args=["."])))
-check("Menu: `zen .` shows the menu of the folder", "In this folder" in text and "alpha.md" in text, True)
+check("Menu: `zein .` shows the menu of the folder", "In this folder" in text and "alpha.md" in text, True)
 text = "\n".join(screen(session({}, [0.2], cwd=WORK, env=lenv, args=[os.path.join(L, "sub")])))
-check("Menu: `zen folder` opens that folder", "inner.txt" in text and "alpha.md" not in text, True)
+check("Menu: `zein folder` opens that folder", "inner.txt" in text and "alpha.md" not in text, True)
 G = os.path.join(WORK, "launch-git")
-os.makedirs(os.path.join(G, "state", "zen"), exist_ok=True)
-open(os.path.join(G, "state", "zen", "tutorial-seen"), "w").write("")
+os.makedirs(os.path.join(G, "state", "zein"), exist_ok=True)
+open(os.path.join(G, "state", "zein", "tutorial-seen"), "w").write("")
 for name in ("tracked.md", "clean.md"):
     open(os.path.join(G, name), "w").write("a\n")
 def git(*a):
@@ -275,10 +275,10 @@ def close_click(modified):
     return session({}, keys, args=["."])
 out = close_click(False)
 check("Close button: a click on it quits the editor", b"\x1b[?1049l" in out, True)
-os.makedirs(os.path.join(WORK, "tcfg", "zen"), exist_ok=True)
-open(os.path.join(WORK, "tcfg", "zen", "config.toml"), "w").write('theme = "terminal"\n')
+os.makedirs(os.path.join(WORK, "tcfg", "zein"), exist_ok=True)
+open(os.path.join(WORK, "tcfg", "zein", "config.toml"), "w").write('theme = "terminal"\n')
 tenv = {"XDG_CONFIG_HOME": os.path.join(WORK, "tcfg")}
-o = session({"t.txt": "x\n"}, [0.5], env=dict(tenv, ZEN_BG="#1e1e2e"))
+o = session({"t.txt": "x\n"}, [0.5], env=dict(tenv, ZEIN_BG="#1e1e2e"))
 check("Terminal theme: the sidebar and bars are darker than the terminal background", b"48;2;23;23;36" in o, True)
 check("Terminal theme: the editor keeps the terminal background", b"48;2;30;30;46" not in o, True)
 o = session({"t.txt": "x\n"}, [0.5], env=tenv)
@@ -290,9 +290,9 @@ check("Indent guides: a deep indent shows a guide", "│" in text.split("return"
 out = session({}, [b"\x1b[<35;5;1M", 0.2], args=["."])
 check("Hover: moving the mouse redraws", b"\x1b[" in out, True)
 
-KW = b"38;2;198;120;221"  # the keyword colour of the zen-dark theme
-os.makedirs(os.path.join(WORK, "dark", "zen"), exist_ok=True)
-open(os.path.join(WORK, "dark", "zen", "config.toml"), "w").write('theme = "zen-dark"\n')
+KW = b"38;2;198;120;221"  # the keyword colour of the zein-dark theme
+os.makedirs(os.path.join(WORK, "dark", "zein"), exist_ok=True)
+open(os.path.join(WORK, "dark", "zein", "config.toml"), "w").write('theme = "zein-dark"\n')
 denv = {"XDG_CONFIG_HOME": os.path.join(WORK, "dark")}
 o = session({"h.rs": "fn main() {}\n"}, [1.5], env=denv)
 check("Rust keywords are coloured", KW in o, True)
@@ -301,8 +301,8 @@ check("Large Rust files have syntax colours", KW in o, True)
 o = session({"h.txt": "fn main() {}\n"}, [], env=denv)
 check("plain text has no syntax colour", KW in o, False)
 # The terminal theme uses the palette of the terminal: ANSI colours, no fixed RGB colours.
-os.makedirs(os.path.join(WORK, "tcfg", "zen"), exist_ok=True)
-open(os.path.join(WORK, "tcfg", "zen", "config.toml"), "w").write('theme = "terminal"\n')
+os.makedirs(os.path.join(WORK, "tcfg", "zein"), exist_ok=True)
+open(os.path.join(WORK, "tcfg", "zein", "config.toml"), "w").write('theme = "terminal"\n')
 tenv = {"XDG_CONFIG_HOME": os.path.join(WORK, "tcfg")}
 o = session({"h.rs": "fn main() {}\n"}, [1.5], env=tenv)
 check("Terminal theme: keywords use the ANSI palette", b"38;5;5" in o, True)
@@ -310,9 +310,9 @@ check("Terminal theme: no fixed RGB colours", b"38;2;" not in o and b"48;2;" not
 o = session({"h.rs": "fn main() {}\n"}, [1.5], env={"XDG_CONFIG_HOME": os.path.join(WORK, "nocfg")})
 check("Default theme: the terminal theme", b"38;5;5" in o and b"48;2;" not in o, True)
 o = session({"h.rs": "fn main() {}\n"}, [1.5], env=denv)
-check("zen-dark theme: layered backgrounds", b"48;2;40;44;52" in o and b"48;2;33;37;43" in o, True)
-os.makedirs(os.path.join(WORK, "cfg", "zen"), exist_ok=True)
-open(os.path.join(WORK, "cfg", "zen", "config.toml"), "w").write('theme = "mono"\ntab_size = 2\nauto_pairs = false\n')
+check("zein-dark theme: layered backgrounds", b"48;2;40;44;52" in o and b"48;2;33;37;43" in o, True)
+os.makedirs(os.path.join(WORK, "cfg", "zein"), exist_ok=True)
+open(os.path.join(WORK, "cfg", "zein", "config.toml"), "w").write('theme = "mono"\ntab_size = 2\nauto_pairs = false\n')
 env = {"XDG_CONFIG_HOME": os.path.join(WORK, "cfg")}
 o = session({"h.rs": "fn main() {}\n"}, [], env=env)
 check("mono theme from the config file has no colour", KW in o, False)
@@ -322,7 +322,7 @@ session({"a.txt": ""}, [b"{", ENTER, b"x", SAVE]); check("auto pair and auto ind
 session({"a.txt": ""}, [b"f(a[1])", SAVE]); check("closing brackets are skipped", rd(), "f(a[1])")
 session({"a.txt": ""}, [b"{", b"\x7f", b"x", SAVE]); check("backspace removes an empty pair", rd(), "x")
 o = session({"a.txt": "x"}, [CTRL("k"), b"theme", ENTER])
-check("theme command shows its name", b"zen-dark" in o, True)
+check("theme command shows its name", b"zein-dark" in o, True)
 import json
 import subprocess
 G = os.path.join(WORK, "gitproj"); shutil.rmtree(G, ignore_errors=True); os.makedirs(G)
@@ -354,15 +354,15 @@ rows = "\n".join(screen(session({"x.txt": "lineX one\nlineX two\n"}, [0.2], cwd=
 check("first start shows the menu with the tour", "Search, or type a path" in rows and "Take the tour" in rows, True)
 o = session({"x.txt": "lineX one\nlineX two\n"}, [0.2], cwd=S, env=senv, noargs=True)
 check("the tour is offered once", "Take the tour" in "\n".join(screen(o)), False)
-try: os.remove(os.path.join(S, "state", "zen", "tutorial-seen"))
+try: os.remove(os.path.join(S, "state", "zein", "tutorial-seen"))
 except OSError: pass
 o = session({"x.txt": "lineX one\nlineX two\n"}, [ENTER, 0.2], cwd=S, env=senv, noargs=True)
-check("the tour row opens the tutorial", b"Welcome to Zen" in plain(o), True)
+check("the tour row opens the tutorial", b"Welcome to Zein" in plain(o), True)
 session({"x.txt": "lineX one\nlineX two\n"}, [CTRL("p"), b"x.tx", ENTER, b"\x1b[B"], cwd=S, env=senv, noargs=True)
 o = session({"x.txt": "lineX one\nlineX two\n"}, [ENTER], cwd=S, env=senv, noargs=True)
 check("the last session is restored from the menu", b"lineX two" in plain(o), True)
 o = session({"x.txt": "lineX one\nlineX two\n"}, [CTRL("k"), b"tutorial", ENTER], cwd=S, env=senv)
-check("the tutorial command works", b"Welcome to Zen" in plain(o), True)
+check("the tutorial command works", b"Welcome to Zein" in plain(o), True)
 if shutil.which("gopls") and shutil.which("go"):
     GO = os.path.join(WORK, "goproj"); shutil.rmtree(GO, ignore_errors=True); os.makedirs(GO)
     GOSRC = 'package main\n\nimport "fmt"\n\nfunc helper(x int) int {\n\treturn x + 1\n}\n\nfunc main() {\n\tvar y int = "not a number"\n\tfmt.Println(helper(y))\n}\n'
@@ -389,7 +389,7 @@ if shutil.which("gopls") and shutil.which("go"):
     check("LSP: a missing server is named", b"rust-analyzer not" in plain(o), True)
     log = os.path.join(GO, "lsp.log")
     session({"main.go": "package main\n// 😀 ab\n"}, [1, CTRL("g"), b"2", ENTER, b"\x1b[C" * 5, b"x", 0.6],
-            cwd=GO, env={"ZEN_LSP_LOG": log})
+            cwd=GO, env={"ZEIN_LSP_LOG": log})
     changes = [msg["params"]["contentChanges"] for msg in map(json.loads, open(log))
                if msg.get("method") == "textDocument/didChange"]
     point = {"line": 1, "character": 6}
@@ -398,8 +398,8 @@ if shutil.which("gopls") and shutil.which("go"):
 else:
     print("SKIP the LSP checks: gopls and go are not installed")
 LS = os.path.join(WORK, "slow-lsp")
-os.makedirs(os.path.join(LS, "cfg", "zen"))
-open(os.path.join(LS, "cfg", "zen", "config.toml"), "w").write(
+os.makedirs(os.path.join(LS, "cfg", "zein"))
+open(os.path.join(LS, "cfg", "zein", "config.toml"), "w").write(
     f'[lsp.rust]\ncommand = {json.dumps(sys.executable)}\nargs = ["server.py"]\n')
 open(os.path.join(LS, "server.py"), "w").write("""
 import json, sys, time
@@ -425,13 +425,13 @@ o = session({"a.txt": "AAA\n"}, [CTRL("o"), CTRL("k"), b"close the pane", ENTER,
 check("split: the pane can close", open(os.path.join(SP, "a.txt")).read(), "xAAA\n")
 session({"a.txt": "AAA\nBBB\n"}, [CTRL("o"), DOWN, F6, ENTER, F6, b"x", SAVE], cwd=SP)
 check("split: each cursor follows the same text through edits", open(os.path.join(SP, "a.txt")).read(), "\nAAA\nxBBB\n")
-PL = os.path.join(WORK, "plug"); shutil.rmtree(PL, ignore_errors=True); os.makedirs(os.path.join(PL, "cfg", "zen", "plugins"))
-open(os.path.join(PL, "cfg", "zen", "plugins", "up.lua"), "w").write("""
-zen.command("Shout", function() local s = zen.buffer.selection(); if s then zen.buffer.insert(s:upper()) end end)
- zen.on("save", function(p) zen.notify("hooked " .. p) end)
- zen.on("open", function(p) if p:match("startup%.txt$") then zen.buffer.insert("opened: ") end end)
+PL = os.path.join(WORK, "plug"); shutil.rmtree(PL, ignore_errors=True); os.makedirs(os.path.join(PL, "cfg", "zein", "plugins"))
+open(os.path.join(PL, "cfg", "zein", "plugins", "up.lua"), "w").write("""
+zein.command("Shout", function() local s = zein.buffer.selection(); if s then zein.buffer.insert(s:upper()) end end)
+ zein.on("save", function(p) zein.notify("hooked " .. p) end)
+ zein.on("open", function(p) if p:match("startup%.txt$") then zein.buffer.insert("opened: ") end end)
 """)
-open(os.path.join(PL, "cfg", "zen", "plugins", "bad.lua"), "w").write("not lua at all")
+open(os.path.join(PL, "cfg", "zein", "plugins", "bad.lua"), "w").write("not lua at all")
 penv = {"XDG_CONFIG_HOME": os.path.join(PL, "cfg")}
 o = session({"t.txt": "hello"}, [CTRL("a"), CTRL("k"), b"shout", ENTER, SAVE], cwd=PL, env=penv)
 check("plugin: a command changes the text", open(os.path.join(PL, "t.txt")).read(), "HELLO")
@@ -442,8 +442,8 @@ session({"startup.txt": "hello"}, [SAVE], cwd=PL, env=penv)
 check("plugin: the open hook runs on startup files", open(os.path.join(PL, "startup.txt")).read(), "opened: hello")
 # File safety and display checks.
 H = os.path.join(WORK, "harden")
-os.makedirs(os.path.join(H, "cfg", "zen"))
-open(os.path.join(H, "cfg", "zen", "config.toml"), "w").write("sidebar = false\n")
+os.makedirs(os.path.join(H, "cfg", "zein"))
+open(os.path.join(H, "cfg", "zein", "config.toml"), "w").write("sidebar = false\n")
 henv = {"XDG_CONFIG_HOME": os.path.join(H, "cfg"), "XDG_STATE_HOME": os.path.join(H, "state")}
 file = os.path.join(H, "test.txt")
 def read_test():
@@ -482,7 +482,7 @@ check("External changes: check the disk again on confirmation", read_test(), b"n
 
 session({"test.txt": "old\n"}, [b"X", 2], cwd=H, env=henv, crash=True)
 def recovery_copies():
-    return list((Path(henv["XDG_STATE_HOME"]) / "zen" / "recovery").glob("*/*/[0-9]*"))
+    return list((Path(henv["XDG_STATE_HOME"]) / "zein" / "recovery").glob("*/*/[0-9]*"))
 
 copies = recovery_copies()
 check("Recovery: only the owner can access the copy",

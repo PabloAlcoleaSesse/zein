@@ -1,4 +1,4 @@
-//! The start menu. It shows when `zen` starts without file names.
+//! The start menu. It shows when `zein` starts without file names.
 //!
 //! It lists the last session of the folder, the recent files and the entries of the folder.
 //! The user types to search, or types a path or a new file name.
@@ -14,7 +14,7 @@ use ratatui::{
 };
 use std::path::{Path, PathBuf};
 use unicode_width::UnicodeWidthStr;
-use zen_core::fuzzy;
+use zein_core::fuzzy;
 
 pub(super) enum Target {
     Tutorial,

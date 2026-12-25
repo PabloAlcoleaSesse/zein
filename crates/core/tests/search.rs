@@ -3,10 +3,10 @@ use std::{
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
 };
-use zen_core::search::{Hit, search};
+use zein_core::search::{Hit, search};
 
 fn project(name: &str, files: &[(&str, &[u8])]) -> (PathBuf, Vec<String>) {
-    let dir = std::env::temp_dir().join(format!("zen-search-{name}-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("zein-search-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     for (n, c) in files {
         let p = dir.join(n);

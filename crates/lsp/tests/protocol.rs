@@ -1,6 +1,6 @@
 use serde_json::json;
 use std::path::{Path, PathBuf};
-use zen_lsp::*;
+use zein_lsp::*;
 
 #[test]
 fn a_frame_has_a_length_header() {

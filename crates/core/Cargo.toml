@@ -1,5 +1,5 @@
 [package]
-name = "zen-core"
+name = "zein-core"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

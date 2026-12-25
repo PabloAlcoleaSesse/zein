@@ -1,4 +1,4 @@
-# Contributing to Zen Editor
+# Contributing to Zein Editor
 
 Thank you for your help. This file tells you how to build, test and send a change.
 
@@ -8,7 +8,7 @@ You need Rust 1.90 or newer.
 
 ```sh
 cargo build --release
-./target/release/zen path/to/file
+./target/release/zein path/to/file
 ```
 
 ## Test
@@ -18,15 +18,15 @@ Run these checks before you open a pull request:
 1. `cargo clippy --workspace --all-targets -- -D warnings`
 2. `cargo test`
 3. `cargo build --release`
-4. `python3 -I scripts/e2e.py "$PWD/target/release/zen"`
+4. `python3 -I scripts/e2e.py "$PWD/target/release/zein"`
 
 Use the absolute path to the binary in step 4. Do not run `cargo` while the e2e script runs.
 The script needs Python 3 and a Unix system.
 
 ## Format the code
 
-- Run `cargo fmt -p <crate>` for `zen-core`, `zen-syntax`, `zen-lsp` and `zen-plugin`.
-- Do not run `cargo fmt` on `zen-tui`. It has long lines on purpose.
+- Run `cargo fmt -p <crate>` for `zein-core`, `zein-syntax`, `zein-lsp` and `zein-plugin`.
+- Do not run `cargo fmt` on `zein-tui`. It has long lines on purpose.
 
 ## Rules for a change
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Startup time and key latency of the real binary.
 
-Run: python3 scripts/bench_tui.py target/release/zen
+Run: python3 scripts/bench_tui.py target/release/zein
 """
 import os, pty, sys, time, select, struct, fcntl, termios
 
@@ -48,11 +48,11 @@ def run(path):
     return start, lat[len(lat)//2], lat[-1]
 
 import tempfile
-_d = tempfile.mkdtemp(prefix="zen-bench-")
+_d = tempfile.mkdtemp(prefix="zein-bench-")
 # Never touch the real state of the person who runs the benchmark.
 os.environ["XDG_STATE_HOME"] = _d + "/state"
-os.makedirs(_d + "/state/zen", exist_ok=True)
-open(_d + "/state/zen/tutorial-seen", "w").close()
+os.makedirs(_d + "/state/zein", exist_ok=True)
+open(_d + "/state/zein/tutorial-seen", "w").close()
 big = _d + "/big.txt"
 open(big, "w").write("let value = compute(a, b, c); // some code\n" * 100000)
 small = _d + "/small.txt"

@@ -8,8 +8,8 @@ use std::{
     sync::mpsc::{Receiver, Sender, channel},
     thread,
 };
-use zen_syntax::{Class, Lang};
-use zen_core::Text;
+use zein_syntax::{Class, Lang};
+use zein_core::Text;
 
 pub type Lines = Vec<Vec<(usize, usize, Class)>>;
 
@@ -42,7 +42,7 @@ impl Worker {
                     latest.insert(j.doc, j);
                 }
                 for (_, j) in latest {
-                    let lines = zen_syntax::highlight(j.lang, &j.text.to_string());
+                    let lines = zein_syntax::highlight(j.lang, &j.text.to_string());
                     if done_tx.send(Done { doc: j.doc, version: j.version, lines }).is_err() {
                         return;
                     }

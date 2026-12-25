@@ -7,7 +7,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.90"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/PabloAlcoleaSesse/zen-editor"
+repository = "https://github.com/PabloAlcoleaSesse/zein"
 description = "A fast, modeless terminal text editor"
 readme = "README.md"
 keywords = ["editor", "terminal", "tui", "text-editor", "tree-sitter"]
@@ -19,10 +19,10 @@ ropey = "1.6"
 ratatui = "0.30"
 tree-sitter = "0.27"
 tree-sitter-highlight = "0.27"
-zen-core = { path = "crates/core" }
-zen-lsp = { path = "crates/lsp" }
-zen-plugin = { path = "crates/plugin" }
-zen-syntax = { path = "crates/syntax" }
+zein-core = { path = "crates/core" }
+zein-lsp = { path = "crates/lsp" }
+zein-plugin = { path = "crates/plugin" }
+zein-syntax = { path = "crates/syntax" }
 
 [profile.release]
 lto = "thin"

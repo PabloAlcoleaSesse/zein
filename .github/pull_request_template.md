@@ -14,6 +14,6 @@
 
 - [ ] `cargo clippy --workspace --all-targets -- -D warnings` passes
 - [ ] `cargo test` passes
-- [ ] `python3 -I scripts/e2e.py "$PWD/target/release/zen"` passes
+- [ ] `python3 -I scripts/e2e.py "$PWD/target/release/zein"` passes
 - [ ] The title uses Conventional Commits
 - [ ] The change has no secrets and no personal data

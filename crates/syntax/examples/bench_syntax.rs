@@ -1,7 +1,7 @@
-//! Speed check. Run: `cargo run --release -p zen-syntax --example bench_syntax`
+//! Speed check. Run: `cargo run --release -p zein-syntax --example bench_syntax`
 
 use std::time::Instant;
-use zen_syntax::{Lang, highlight};
+use zein_syntax::{Lang, highlight};
 
 fn main() {
     let src = include_str!("../src/lib.rs");

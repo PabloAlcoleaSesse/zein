@@ -9,7 +9,7 @@ use std::{
     thread,
 };
 use similar::{DiffTag, TextDiff};
-use zen_core::Text;
+use zein_core::Text;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mark {

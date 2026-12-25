@@ -1,12 +1,12 @@
 //! The config file and the themes.
 //!
-//! The file is `$XDG_CONFIG_HOME/zen/config.toml`, or `~/.config/zen/config.toml`.
+//! The file is `$XDG_CONFIG_HOME/zein/config.toml`, or `~/.config/zein/config.toml`.
 //! It uses a small part of TOML: `key = value` lines, `[section]` headers and `#` comments.
 //! A value is a string, an integer, `true`, `false` or a list of strings.
 
 use ratatui::style::Color;
 use std::{collections::HashMap, path::PathBuf};
-use zen_syntax::Class;
+use zein_syntax::Class;
 
 #[derive(Clone)]
 pub struct Theme {
@@ -62,14 +62,14 @@ impl Theme {
     pub fn by_name(name: &str) -> Option<Theme> {
         match name {
             "terminal" => Some(Self::terminal()),
-            "zen-dark" => Some(Self::dark()),
-            "zen-light" => Some(Self::light()),
+            "zein-dark" => Some(Self::dark()),
+            "zein-light" => Some(Self::light()),
             "mono" => Some(Self::mono()),
             _ => None,
         }
     }
 
-    const NAMES: [&'static str; 4] = ["terminal", "zen-dark", "zen-light", "mono"];
+    const NAMES: [&'static str; 4] = ["terminal", "zein-dark", "zein-light", "mono"];
 
     /// For the themes that use the colours of the terminal: make the sidebar and the bars a little
     /// darker than the background of the terminal, and tint the line of the cursor. Other themes stay.
@@ -188,7 +188,7 @@ impl Theme {
             (Class::Link, 0x61afef),
         ];
         Theme {
-            name: "zen-dark",
+            name: "zein-dark",
             gutter: rgb(0x5c6370),
             selection: rgb(0x3e4451),
             accent: rgb(0x56b6c2),
@@ -230,7 +230,7 @@ impl Theme {
             (Class::Link, 0x4078f2),
         ];
         Theme {
-            name: "zen-light",
+            name: "zein-light",
             gutter: rgb(0x9d9d9f),
             selection: rgb(0xd0d8f0),
             accent: rgb(0x4078f2),
@@ -282,12 +282,12 @@ pub struct Config {
 
 impl Config {
     pub fn path() -> Option<PathBuf> {
-        Some(dir()?.join("zen").join("config.toml"))
+        Some(dir()?.join("zein").join("config.toml"))
     }
 
     /// The folder of the Lua plugins.
     pub fn plugins_dir() -> Option<PathBuf> {
-        Some(dir()?.join("zen").join("plugins"))
+        Some(dir()?.join("zein").join("plugins"))
     }
 
     /// Load the config file. A missing file gives the defaults. Bad lines give warnings.
@@ -371,7 +371,7 @@ impl Config {
             "auto_pairs" => self.auto_pairs = parse_bool(value)?,
             "theme" => {
                 let name = parse_string(value).ok_or("a theme name is a string")?;
-                self.theme = Theme::by_name(&name).ok_or(format!("unknown theme `{name}` (terminal, zen-dark, zen-light, mono)"))?;
+                self.theme = Theme::by_name(&name).ok_or(format!("unknown theme `{name}` (terminal, zein-dark, zein-light, mono)"))?;
             }
             _ => return Err(format!("unknown key `{key}`")),
         }
@@ -454,12 +454,12 @@ mod tests {
 
     #[test]
     fn reads_values_and_comments() {
-        let (c, w) = Config::parse("# top\ntab_size = 2\nuse_tabs = true # tabs\nsidebar=false\ntheme = \"zen-light\"\n");
+        let (c, w) = Config::parse("# top\ntab_size = 2\nuse_tabs = true # tabs\nsidebar=false\ntheme = \"zein-light\"\n");
         assert!(w.is_empty(), "{w:?}");
         assert_eq!(c.tab_size, 2);
         assert_eq!(c.indent_unit(), "\t");
         assert!(!c.sidebar);
-        assert_eq!(c.theme.name, "zen-light");
+        assert_eq!(c.theme.name, "zein-light");
     }
 
     #[test]
@@ -533,7 +533,7 @@ mod tests {
             t = t.next();
             seen.push(t.name);
         }
-        assert_eq!(seen, ["terminal", "zen-dark", "zen-light", "mono", "terminal"]);
+        assert_eq!(seen, ["terminal", "zein-dark", "zein-light", "mono", "terminal"]);
     }
 
     #[test]

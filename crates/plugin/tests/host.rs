@@ -1,5 +1,5 @@
 use std::fs;
-use zen_plugin::{Action, Host, Snapshot};
+use zein_plugin::{Action, Host, Snapshot};
 
 fn snap(text: &str, selection: Option<&str>) -> Snapshot {
     Snapshot {
@@ -19,14 +19,14 @@ fn host(src: &str) -> Host {
 
 #[test]
 fn plugins_register_commands() {
-    let h = host("zen.command('Say hi', function() end)\nzen.command('Other', function() end)");
+    let h = host("zein.command('Say hi', function() end)\nzein.command('Other', function() end)");
     assert_eq!(h.commands(), ["Say hi", "Other"]);
 }
 
 #[test]
 fn a_command_reads_the_buffer_and_queues_actions() {
     let mut h = host(
-        "zen.command('Shout', function()\n local t = zen.buffer.selection() or zen.buffer.text()\n zen.buffer.insert(t:upper())\n zen.notify('done')\nend)",
+        "zein.command('Shout', function()\n local t = zein.buffer.selection() or zein.buffer.text()\n zein.buffer.insert(t:upper())\n zein.notify('done')\nend)",
     );
     let a = h.run("Shout", &snap("abc", Some("xy"))).unwrap();
     assert_eq!(
@@ -40,7 +40,7 @@ fn a_command_reads_the_buffer_and_queues_actions() {
 #[test]
 fn the_buffer_api_gives_path_and_cursor() {
     let mut h = host(
-        "zen.command('Info', function()\n local l, c = zen.buffer.cursor()\n zen.notify(zen.buffer.path() .. ':' .. l .. ':' .. c)\nend)",
+        "zein.command('Info', function()\n local l, c = zein.buffer.cursor()\n zein.notify(zein.buffer.path() .. ':' .. l .. ':' .. c)\nend)",
     );
     assert_eq!(
         h.run("Info", &snap("", None)).unwrap(),
@@ -51,7 +51,7 @@ fn the_buffer_api_gives_path_and_cursor() {
 #[test]
 fn hooks_run_on_events() {
     let mut h = host(
-        "zen.on('save', function(path) zen.notify('saved ' .. path) end)\nzen.on('save', function() zen.buffer.insert('!') end)",
+        "zein.on('save', function(path) zein.notify('saved ' .. path) end)\nzein.on('save', function() zein.buffer.insert('!') end)",
     );
     let a = h.fire("save", &snap("", None), Some("a.rs"));
     assert_eq!(
@@ -67,7 +67,7 @@ fn hooks_run_on_events() {
 #[test]
 fn errors_do_not_stop_the_editor() {
     let mut h = host(
-        "zen.command('Boom', function() error('bad thing') end)\nzen.on('save', function() error('hook') end)",
+        "zein.command('Boom', function() error('bad thing') end)\nzein.on('save', function() error('hook') end)",
     );
     let e = h.run("Boom", &snap("", None)).unwrap_err();
     assert!(e.contains("bad thing"), "{e}");
@@ -82,12 +82,12 @@ fn errors_do_not_stop_the_editor() {
 
 #[test]
 fn a_folder_of_plugins_loads_even_if_one_is_broken() {
-    let dir = std::env::temp_dir().join(format!("zen-plugins-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("zein-plugins-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     fs::write(
         dir.join("a_good.lua"),
-        "zen.command('Good', function() end)",
+        "zein.command('Good', function() end)",
     )
     .unwrap();
     fs::write(dir.join("b_syntax.lua"), "this is not lua").unwrap();
@@ -106,8 +106,8 @@ fn a_folder_of_plugins_loads_even_if_one_is_broken() {
 }
 
 #[test]
-fn the_zen_table_reports_the_version() {
-    let mut h = host("zen.command('V', function() zen.notify(zen.version) end)");
+fn the_zein_table_reports_the_version() {
+    let mut h = host("zein.command('V', function() zein.notify(zein.version) end)");
     let a = h.run("V", &snap("", None)).unwrap();
     assert!(matches!(&a[..], [Action::Notify(v)] if !v.is_empty()));
 }

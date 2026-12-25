@@ -1,10 +1,10 @@
-# Zen Editor
+# Zein Editor
 
 **A fast, modeless terminal text editor. Type to insert text. Press `Ctrl+K` to see every command.**
 
 <!-- Screenshot or GIF: add it here when the maintainer has a capture. -->
 
-Zen has no Normal or Insert modes, so you do not need to learn commands first. It is for people who want the speed of Neovim and the ease of Zed, in the terminal.
+Zein has no Normal or Insert modes, so you do not need to learn commands first. It is for people who want the speed of Neovim and the ease of Zed, in the terminal.
 
 Status: first usable version. It is good for daily editing. Read "Known limits" before you rely on it.
 
@@ -21,16 +21,16 @@ Status: first usable version. It is good for daily editing. Read "Known limits" 
 Install from GitHub:
 
 ```sh
-cargo install --git https://github.com/PabloAlcoleaSesse/zen-editor zen-tui --locked
+cargo install --git https://github.com/PabloAlcoleaSesse/zein zein-tui --locked
 ```
 
-This builds the package `zen-tui` and installs the command `zen`.
+This builds the package `zein-tui` and installs the command `zein`.
 
-Or install from a local clone. The script `scripts/install.sh` removes the old `zen-tui` and runs `cargo install --path crates/tui --locked`. It does not download anything.
+Or install from a local clone. The script `scripts/install.sh` removes the old `zein-tui` and runs `cargo install --path crates/tui --locked`. It does not download anything.
 
 ```sh
-git clone https://github.com/PabloAlcoleaSesse/zen-editor
-cd zen-editor
+git clone https://github.com/PabloAlcoleaSesse/zein
+cd zein
 scripts/install.sh
 ```
 
@@ -39,15 +39,15 @@ There is no release download yet.
 ## First run
 
 ```sh
-zen file.txt                      # open one file
-zen a.rs b.rs                     # open many files
-zen                               # show the start menu for this folder
-zen ~/dev/project                 # show the start menu for another folder
+zein file.txt                      # open one file
+zein a.rs b.rs                     # open many files
+zein                               # show the start menu for this folder
+zein ~/dev/project                 # show the start menu for another folder
 ```
 
 Press `Ctrl+K` to list the commands. Press `Ctrl+Q` to quit.
 
-To build without installing: `cargo build --release`. The binary is `target/release/zen`.
+To build without installing: `cargo build --release`. The binary is `target/release/zein`.
 
 ## Keys
 
@@ -106,14 +106,14 @@ Some commands have no key. Find them in the palette: New folder, Switch theme, O
 - **Language servers:** problems (underlined, with the message in the status bar), hover, go to definition and completion. Defaults: `rust-analyzer`, `pyright-langserver`, `typescript-language-server`, `gopls`, `clangd`. A server must be on your `PATH`. Change them in the config file.
 - **Git:** gutter marks show added, changed and removed lines, including unsaved edits. The sidebar shows the saved Git status.
 - **Panes:** each pane has its own cursor and selection, even when two panes show the same file.
-- **Start menu:** `zen` without file names shows a menu. Type to search, or type a path or a new file name and press Enter. The menu lists "Continue where you stopped" (the last session of this folder, with the cursor and scroll position), the recent folders, and the entries of the folder. Enter on a recent folder, or on a typed folder path, opens that folder as the project and restores its last session. Git marks show on the right: `●` changed, `+` new. In the "In this folder" list, `→` goes into a folder, `←` or Backspace goes to the parent, and Enter on a folder opens it as a project. Esc opens an empty editor.
+- **Start menu:** `zein` without file names shows a menu. Type to search, or type a path or a new file name and press Enter. The menu lists "Continue where you stopped" (the last session of this folder, with the cursor and scroll position), the recent folders, and the entries of the folder. Enter on a recent folder, or on a typed folder path, opens that folder as the project and restores its last session. Git marks show on the right: `●` changed, `+` new. In the "In this folder" list, `→` goes into a folder, `←` or Backspace goes to the parent, and Enter on a folder opens it as a project. Esc opens an empty editor.
 - **Sidebar:** drag its border to change the width. Set the side, width and start state in the config file.
-- **File safety:** saves replace the file atomically and keep its permission bits. For a symbolic link, Zen saves its target.
-- **External changes:** Zen checks files when the window gets focus or when you switch tabs. It reloads clean tabs and asks before it overwrites a changed file.
-- **Recovery:** Zen writes unsaved text in plain text about once a second. It stores copies under `~/.local/state/zen/recovery/`, or under `$XDG_STATE_HOME/zen/recovery/` if set. On Unix, only your user can read the copies. Zen removes a copy when you save the file or quit normally. After a crash, Zen offers to recover the text when you next start it in the same project.
+- **File safety:** saves replace the file atomically and keep its permission bits. For a symbolic link, Zein saves its target.
+- **External changes:** Zein checks files when the window gets focus or when you switch tabs. It reloads clean tabs and asks before it overwrites a changed file.
+- **Recovery:** Zein writes unsaved text in plain text about once a second. It stores copies under `~/.local/state/zein/recovery/`, or under `$XDG_STATE_HOME/zein/recovery/` if set. On Unix, only your user can read the copies. Zein removes a copy when you save the file or quit normally. After a crash, Zein offers to recover the text when you next start it in the same project.
 - **Plugins:** Lua files add commands and react to events. See [docs/PLUGINS.md](docs/PLUGINS.md).
 - **Config:** tab size, theme, colours and language servers.
-- **Theme:** the default theme `terminal` uses only the colours of your terminal palette, so Zen follows the theme of your terminal. The themes `zen-dark` and `zen-light` have layered backgrounds (editor, sidebar, bars). See [docs/CONFIG.md](docs/CONFIG.md).
+- **Theme:** the default theme `terminal` uses only the colours of your terminal palette, so Zein follows the theme of your terminal. The themes `zein-dark` and `zein-light` have layered backgrounds (editor, sidebar, bars). See [docs/CONFIG.md](docs/CONFIG.md).
 
 ## Clipboard
 
@@ -121,7 +121,7 @@ Copy and cut send the text to the system clipboard with the OSC 52 terminal code
 
 ## Speed
 
-Measured with the release binary in a pseudo-terminal. Run `python3 scripts/bench_tui.py target/release/zen` and `cargo run --release -p zen-core --example bench` to repeat it.
+Measured with the release binary in a pseudo-terminal. Run `python3 scripts/bench_tui.py target/release/zein` and `cargo run --release -p zein-core --example bench` to repeat it.
 
 | What | Time |
 | --- | --- |
@@ -149,7 +149,7 @@ The release binary is about 10 MB. It contains the grammars and the Lua engine.
 - `crates/syntax`: tree-sitter colours
 - `crates/lsp`: language server client
 - `crates/plugin`: Lua plugin host
-- `crates/tui`: the editor window (`ratatui`), binary `zen`
+- `crates/tui`: the editor window (`ratatui`), binary `zein`
 - `scripts/`: end-to-end checks and speed checks
 - `docs/`: config, plugins and roadmap
 
@@ -158,7 +158,7 @@ The release binary is about 10 MB. It contains the grammars and the Lua engine.
 ```sh
 cargo test                                   # unit tests
 cargo build --release
-python3 -I scripts/e2e.py "$PWD/target/release/zen"    # runs the real editor in a pseudo-terminal
+python3 -I scripts/e2e.py "$PWD/target/release/zein"    # runs the real editor in a pseudo-terminal
 ```
 
 The end-to-end script needs `python3` and `git`. It also checks the language server if `go` and `gopls` are installed.

@@ -324,7 +324,7 @@ impl Client {
             }
         });
         let (tx, writes) = channel::<Value>();
-        let log = std::env::var_os("ZEN_LSP_LOG");
+        let log = std::env::var_os("ZEIN_LSP_LOG");
         thread::spawn(move || {
             for msg in writes {
                 if let Some(log) = &log
@@ -362,7 +362,7 @@ impl Client {
             "general": {"positionEncodings": ["utf-16"]}
         });
         let params = json!({"processId": std::process::id(), "rootUri": path_to_uri(root),
-            "clientInfo": {"name": "zen"}, "capabilities": caps});
+            "clientInfo": {"name": "zein"}, "capabilities": caps});
         c.request(Kind::Init, "initialize", params);
         Ok(c)
     }

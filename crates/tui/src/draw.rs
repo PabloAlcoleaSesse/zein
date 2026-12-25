@@ -1,6 +1,6 @@
 use super::{App, Focus, git, icons, keys::Cmd, width};
 use ratatui::{Frame, layout::{Constraint, Layout, Rect}, style::{Color, Modifier, Style}, text::{Line, Span}, widgets::{Block, Borders, Paragraph}};
-use zen_lsp::Severity;
+use zein_lsp::Severity;
 use std::path::{Component, Path};
 use unicode_width::UnicodeWidthStr;
 
@@ -383,7 +383,7 @@ impl App {
             for &(a, b, class) in d.hl.as_ref().and_then(|h| h.get(ln)).map_or(&[][..], |v| &v[..]) {
                 if let Some(color) = theme.syntax(class) {
                     let mut st = Style::new().fg(color);
-                    if class == zen_syntax::Class::Heading {
+                    if class == zein_syntax::Class::Heading {
                         st = st.add_modifier(Modifier::BOLD);
                     }
                     styles[visible(a, b)].fill(st);
@@ -391,8 +391,8 @@ impl App {
             }
             let mut worst: Option<Severity> = None;
             for dg in d.diags.iter().filter(|g| g.line <= ln && ln <= g.end_line) {
-                let from = if dg.line == ln { zen_lsp::char_col(&full, dg.col) } else { 0 };
-                let to = if dg.end_line == ln { zen_lsp::char_col(&full, dg.end_col) } else { usize::MAX };
+                let from = if dg.line == ln { zein_lsp::char_col(&full, dg.col) } else { 0 };
+                let to = if dg.end_line == ln { zein_lsp::char_col(&full, dg.end_col) } else { usize::MAX };
                 let to = if to <= from { from + 1 } else { to };
                 let color = match dg.severity {
                     Severity::Error => theme.error,
@@ -583,7 +583,7 @@ mod tests {
 
     #[test]
     fn the_project_name_is_the_name_of_the_folder() {
-        assert_eq!(project_name(Path::new("/home/u/zen-editor")), "zen-editor");
+        assert_eq!(project_name(Path::new("/home/u/zein")), "zein");
         assert_eq!(project_name(Path::new("/")), "/");
     }
 

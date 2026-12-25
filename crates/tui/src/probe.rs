@@ -69,14 +69,14 @@ fn answers(program: &str, term: &str) -> bool {
 }
 
 /// The background colour of the terminal. The first call asks the terminal, and waits at most 60 ms.
-/// `ZEN_BG=#rrggbb` gives the colour without a question, and `ZEN_PROBE=1` asks on any terminal.
+/// `ZEIN_BG=#rrggbb` gives the colour without a question, and `ZEIN_PROBE=1` asks on any terminal.
 pub(super) fn background() -> Option<Rgb> {
     *ANSWER.get_or_init(|| {
-        if let Ok(v) = std::env::var("ZEN_BG") {
+        if let Ok(v) = std::env::var("ZEIN_BG") {
             return parse_hex(&v);
         }
         let known = answers(&std::env::var("TERM_PROGRAM").unwrap_or_default(), &std::env::var("TERM").unwrap_or_default());
-        if known || std::env::var_os("ZEN_PROBE").is_some() { ask() } else { None }
+        if known || std::env::var_os("ZEIN_PROBE").is_some() { ask() } else { None }
     })
 }
 

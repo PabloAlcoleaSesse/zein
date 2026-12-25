@@ -24,9 +24,9 @@ jobs:
         with:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
-      - run: cargo fmt -p zen-core -p zen-syntax -p zen-lsp -p zen-plugin --check
+      - run: cargo fmt -p zein-core -p zein-syntax -p zein-lsp -p zein-plugin --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
       - run: cargo build --release
       - name: End-to-end checks
-        run: env -u NO_COLOR TERM=xterm-256color python3 -I scripts/e2e.py "$PWD/target/release/zen"
+        run: env -u NO_COLOR TERM=xterm-256color python3 -I scripts/e2e.py "$PWD/target/release/zein"

@@ -2,8 +2,8 @@ use super::{App, Focus, git, icons, width};
 use super::keys::COMMANDS;
 use ratatui::{Frame, crossterm::event::{KeyCode, KeyEvent, KeyModifiers}, layout::Rect, style::{Modifier, Style}, text::{Line, Span}, widgets::{Block, BorderType, Clear, Paragraph}};
 use std::{path::{Path, PathBuf}, sync::{Arc, atomic::{AtomicBool, Ordering}, mpsc::{Receiver, TryRecvError, channel}}};
-use zen_core::{fuzzy, search::Hit};
-use zen_lsp::CompletionItem;
+use zein_core::{fuzzy, search::Hit};
+use zein_lsp::CompletionItem;
 use unicode_width::UnicodeWidthStr;
 
 /// A popup frame: rounded, with a small title.
@@ -88,7 +88,7 @@ impl SearchBar {
         let (query, cancel) = (self.query.clone(), self.cancel.clone());
         std::thread::spawn(move || {
             let files = git::list_project_files();
-            zen_core::search::search(Path::new("."), &files, &query, 500, &cancel, |h| {
+            zein_core::search::search(Path::new("."), &files, &query, 500, &cancel, |h| {
                 let _ = tx.send(h);
             });
         });
@@ -163,7 +163,7 @@ impl App {
         let Some(Overlay::Find(fb)) = &mut self.overlay else { return };
         let b = &mut self.docs[self.active].buf;
         let hit = if self.find_regex {
-            match zen_core::regex(&fb.query) {
+            match zein_core::regex(&fb.query) {
                 Ok(re) => {
                     fb.bad = false;
                     b.find_regex(&re, from, forward)
@@ -193,7 +193,7 @@ impl App {
     fn replace_selected(&mut self, fb: &FindBar) -> bool {
         let b = &mut self.docs[self.active].buf;
         if self.find_regex {
-            zen_core::regex(&fb.query).is_ok_and(|re| b.replace_match_regex(&re, &fb.with))
+            zein_core::regex(&fb.query).is_ok_and(|re| b.replace_match_regex(&re, &fb.with))
         } else {
             b.replace_match(&fb.query, &fb.with)
         }
@@ -202,7 +202,7 @@ impl App {
     fn replace_everywhere(&mut self, fb: &FindBar) -> Option<usize> {
         let b = &mut self.docs[self.active].buf;
         if self.find_regex {
-            zen_core::regex(&fb.query).ok().map(|re| b.replace_all_regex(&re, &fb.with))
+            zein_core::regex(&fb.query).ok().map(|re| b.replace_all_regex(&re, &fb.with))
         } else {
             Some(b.replace_all(&fb.query, &fb.with))
         }

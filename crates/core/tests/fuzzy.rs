@@ -1,4 +1,4 @@
-use zen_core::fuzzy::score;
+use zein_core::fuzzy::score;
 
 #[test]
 fn needs_every_char_in_order() {

@@ -1,6 +1,6 @@
 use super::session;
 use std::{fs::{self, File}, io::{self, BufReader, BufWriter, Read, Write}, path::{Path, PathBuf}};
-use zen_core::{Buffer, Text, storage};
+use zein_core::{Buffer, Text, storage};
 
 pub(super) struct Entry {
     pub snapshot: PathBuf,

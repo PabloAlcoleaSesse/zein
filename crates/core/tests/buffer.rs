@@ -1,4 +1,4 @@
-use zen_core::Buffer;
+use zein_core::Buffer;
 
 #[cfg(unix)]
 #[test]
@@ -172,7 +172,7 @@ fn line_helpers_strip_newline() {
 
 #[test]
 fn save_and_open_roundtrip() {
-    let dir = std::env::temp_dir().join(format!("zen-test-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("zein-test-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("a.txt");
     let mut b = Buffer::open(&path).unwrap(); // missing file = empty buffer
@@ -650,14 +650,14 @@ fn version_changes_with_every_edit_and_undo() {
 #[test]
 fn regex_find_forward_and_backward_with_wrap() {
     let b = buf("foo1 bar\nfoo22 baz\nbar");
-    let re = zen_core::regex(r"foo\d+").unwrap();
+    let re = zein_core::regex(r"foo\d+").unwrap();
     assert_eq!(b.find_regex(&re, 0, true), Some((0, 4)));
     assert_eq!(b.find_regex(&re, 1, true), Some((9, 14)));
     assert_eq!(b.find_regex(&re, 15, true), Some((0, 4))); // wraps
     assert_eq!(b.find_regex(&re, 9, false), Some((0, 4)));
     assert_eq!(b.find_regex(&re, 0, false), Some((9, 14))); // wraps backwards
     assert_eq!(
-        b.find_regex(&zen_core::regex("zzz").unwrap(), 0, true),
+        b.find_regex(&zein_core::regex("zzz").unwrap(), 0, true),
         None
     );
 }
@@ -665,7 +665,7 @@ fn regex_find_forward_and_backward_with_wrap() {
 #[test]
 fn regex_find_matches_one_line_at_a_time_and_counts_chars() {
     let b = buf("héé x\nñ x");
-    let re = zen_core::regex("^ñ|x$").unwrap();
+    let re = zein_core::regex("^ñ|x$").unwrap();
     assert_eq!(b.find_regex(&re, 0, true), Some((4, 5)));
     assert_eq!(b.find_regex(&re, 5, true), Some((6, 7)));
 }
@@ -674,32 +674,32 @@ fn regex_find_matches_one_line_at_a_time_and_counts_chars() {
 fn regex_uses_smart_case_and_ignores_escapes() {
     let b = buf("Hello hello aX");
     assert_eq!(
-        b.find_regex(&zen_core::regex("hel+o").unwrap(), 1, true),
+        b.find_regex(&zein_core::regex("hel+o").unwrap(), 1, true),
         Some((6, 11))
     );
     assert_eq!(
-        b.find_regex(&zen_core::regex("Hel+o").unwrap(), 1, true),
+        b.find_regex(&zein_core::regex("Hel+o").unwrap(), 1, true),
         Some((0, 5))
     ); // wraps
     assert_eq!(
-        b.find_regex(&zen_core::regex("HEL+O").unwrap(), 0, true),
+        b.find_regex(&zein_core::regex("HEL+O").unwrap(), 0, true),
         None
     );
     assert_eq!(
-        b.find_regex(&zen_core::regex(r"\Dx").unwrap(), 0, true),
+        b.find_regex(&zein_core::regex(r"\Dx").unwrap(), 0, true),
         Some((12, 14))
     );
 }
 
 #[test]
 fn regex_rejects_a_bad_pattern() {
-    assert!(zen_core::regex("(").is_err());
+    assert!(zein_core::regex("(").is_err());
 }
 
 #[test]
 fn regex_skips_empty_matches() {
     let mut b = buf("abc");
-    let re = zen_core::regex("x*").unwrap();
+    let re = zein_core::regex("x*").unwrap();
     assert_eq!(b.find_regex(&re, 0, true), None);
     assert_eq!(b.replace_all_regex(&re, "-"), 0);
     assert_eq!(b.text(), "abc");
@@ -708,7 +708,7 @@ fn regex_skips_empty_matches() {
 #[test]
 fn regex_replace_all_uses_groups_and_is_one_undo_step() {
     let mut b = buf("a1 b2\nc3");
-    let re = zen_core::regex(r"([a-z])(\d)").unwrap();
+    let re = zein_core::regex(r"([a-z])(\d)").unwrap();
     assert_eq!(b.replace_all_regex(&re, "$2$1"), 3);
     assert_eq!(b.text(), "1a 2b\n3c");
     b.undo();
@@ -721,7 +721,7 @@ fn regex_replace_all_uses_groups_and_is_one_undo_step() {
 fn regex_replace_match_expands_groups_only_on_a_match() {
     let mut b = buf("key=value rest");
     b.select(0, 9);
-    let re = zen_core::regex(r"(\w+)=(\w+)").unwrap();
+    let re = zein_core::regex(r"(\w+)=(\w+)").unwrap();
     assert!(b.replace_match_regex(&re, "$2=$1"));
     assert_eq!(b.text(), "value=key rest");
     b.select(6, 9);

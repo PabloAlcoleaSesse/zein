@@ -1,8 +1,8 @@
 //! Which language server to use for a file, and the state of each server that we started.
 
 use std::{collections::HashMap, path::Path};
-use zen_lsp::Client;
-use zen_syntax::Lang;
+use zein_lsp::Client;
+use zein_syntax::Lang;
 
 /// The command line of the server for a language: the config file first, then the default.
 pub fn command_for(lang: Lang, config: &HashMap<String, Vec<String>>) -> Option<Vec<String>> {
@@ -80,7 +80,7 @@ mod tests {
     #[test]
     fn finds_programs() {
         assert!(exists("sh"));
-        assert!(!exists("no-such-program-zen"));
+        assert!(!exists("no-such-program-zein"));
         assert!(exists("/bin/sh"));
     }
 }

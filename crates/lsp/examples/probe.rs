@@ -1,12 +1,12 @@
 //! Try a language server. Run in a project folder:
-//! `cargo run -p zen-lsp --example probe -- <file> <line> <col> <server> [args...]`
+//! `cargo run -p zein-lsp --example probe -- <file> <line> <col> <server> [args...]`
 //! The line and the column start at 1. Set `PROBE_LANG` to the `languageId` (for example `typescript`). It prints what the server says about the file.
 
 use std::{
     path::PathBuf,
     time::{Duration, Instant},
 };
-use zen_lsp::{Client, Event};
+use zein_lsp::{Client, Event};
 
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();

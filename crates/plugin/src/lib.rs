@@ -1,13 +1,13 @@
 //! Lua plugins.
 //!
-//! A plugin is a `.lua` file. It calls the `zen` API when it loads:
+//! A plugin is a `.lua` file. It calls the `zein` API when it loads:
 //!
-//! - `zen.command(name, fn)` adds a command to the palette.
-//! - `zen.on(event, fn)` runs `fn` on an event. The events are `"open"` and `"save"`. They give the path.
-//! - `zen.notify(text)` shows a message.
-//! - `zen.buffer.text()`, `.selection()` (or nil), `.path()` (or nil) and `.cursor()` (line, column; both start at 1) read the active file.
-//! - `zen.buffer.insert(text)` replaces the selection, or inserts at the cursor.
-//! - `zen.version` is the version of the editor.
+//! - `zein.command(name, fn)` adds a command to the palette.
+//! - `zein.on(event, fn)` runs `fn` on an event. The events are `"open"` and `"save"`. They give the path.
+//! - `zein.notify(text)` shows a message.
+//! - `zein.buffer.text()`, `.selection()` (or nil), `.path()` (or nil) and `.cursor()` (line, column; both start at 1) read the active file.
+//! - `zein.buffer.insert(text)` replaces the selection, or inserts at the cursor.
+//! - `zein.version` is the version of the editor.
 //!
 //! Plugins do not change the buffer themselves. They queue `Action`s, and the editor applies them
 //! after the call. A plugin is trusted code, like the config of any editor: it can use `io` and `os`.
@@ -56,16 +56,16 @@ impl Host {
     pub fn new() -> Host {
         let lua = Lua::new();
         let state = Rc::new(RefCell::new(State::default()));
-        Self::install(&lua, &state).expect("the zen API is valid");
+        Self::install(&lua, &state).expect("the zein API is valid");
         Host { lua, state }
     }
 
     fn install(lua: &Lua, state: &Rc<RefCell<State>>) -> mlua::Result<()> {
-        let zen = lua.create_table()?;
-        zen.set("version", env!("CARGO_PKG_VERSION"))?;
+        let zein = lua.create_table()?;
+        zein.set("version", env!("CARGO_PKG_VERSION"))?;
 
         let st = state.clone();
-        zen.set(
+        zein.set(
             "command",
             lua.create_function(move |lua, (name, f): (String, Function)| {
                 st.borrow_mut()
@@ -75,7 +75,7 @@ impl Host {
             })?,
         )?;
         let st = state.clone();
-        zen.set(
+        zein.set(
             "on",
             lua.create_function(move |lua, (event, f): (String, Function)| {
                 st.borrow_mut()
@@ -87,7 +87,7 @@ impl Host {
             })?,
         )?;
         let st = state.clone();
-        zen.set(
+        zein.set(
             "notify",
             lua.create_function(move |_, msg: String| {
                 st.borrow_mut().actions.push(Action::Notify(msg));
@@ -127,8 +127,8 @@ impl Host {
                 Ok(())
             })?,
         )?;
-        zen.set("buffer", buffer)?;
-        lua.globals().set("zen", zen)
+        zein.set("buffer", buffer)?;
+        lua.globals().set("zein", zein)
     }
 
     pub fn load_source(&mut self, name: &str, src: &str) -> Result<(), String> {

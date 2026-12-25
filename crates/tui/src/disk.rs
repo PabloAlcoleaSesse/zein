@@ -1,6 +1,6 @@
 use super::{App, Doc, Focus, Overlay, recovery};
 use std::{io, path::{Path, PathBuf}, sync::mpsc::{self, Receiver, Sender}, thread, time::{Duration, Instant}};
-use zen_core::{Buffer, Text, storage::{self, Revision, SaveOutcome}};
+use zein_core::{Buffer, Text, storage::{self, Revision, SaveOutcome}};
 
 enum Request {
     Save { id: u64, version: u64, path: PathBuf, text: Text, expected: Option<Revision> },

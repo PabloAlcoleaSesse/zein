@@ -114,7 +114,7 @@ mod tests {
 
     #[test]
     fn the_targets_come_from_the_project_files() {
-        let dir = std::env::temp_dir().join(format!("zen-targets-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("zein-targets-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("Cargo.toml"), "").unwrap();
         std::fs::write(dir.join("package.json"), r#"{"scripts": {"dev": "vite", "build": "vite build"}}"#).unwrap();

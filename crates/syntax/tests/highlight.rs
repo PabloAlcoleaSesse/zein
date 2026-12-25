@@ -1,5 +1,5 @@
 use std::path::Path;
-use zen_syntax::{Class, Lang, highlight, lang_for_path};
+use zein_syntax::{Class, Lang, highlight, lang_for_path};
 
 fn classes(lang: Lang, text: &str) -> Vec<Vec<(usize, usize, Class)>> {
     highlight(lang, text)
