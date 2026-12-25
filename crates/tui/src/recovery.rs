@@ -53,7 +53,14 @@ impl Store {
         if self.run.is_none() {
             let base = self.base.as_ref().ok_or_else(|| io::Error::other("no state folder"))?;
             fs::create_dir_all(base)?;
-            let dir = tempfile::Builder::new().prefix("run-").tempdir_in(base)?;
+            let mut builder = tempfile::Builder::new();
+            builder.prefix("run-");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                builder.permissions(fs::Permissions::from_mode(0o700));
+            }
+            let dir = builder.tempdir_in(base)?;
             let lock = File::options().read(true).write(true).create_new(true).open(dir.path().join("lock"))?;
             lock.lock()?;
             self.leases.push(lock);
