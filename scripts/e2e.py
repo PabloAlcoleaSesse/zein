@@ -318,7 +318,16 @@ session({"test.txt": b"abc"}, [b"X", SAVE], cwd=H, env=henv)
 check("File edges: save without adding a final newline", read_test(), b"Xabc")
 
 large = b"large-file-start\n" + b"0123456789" * 7 + b"\n"
-out = session({"large.txt": large + (b"0123456789" * 7 + b"\n") * 1_408_450}, [b"X", SAVE], cwd=H, env=henv)
+def wait_for_large_save():
+    # A slow runner needs time to write 100 MB. Wait for the file instead of a fixed delay.
+    end = time.time() + 30
+    while time.time() < end:
+        with open(os.path.join(H, "large.txt"), "rb") as f:
+            if f.read(1) == b"X" and os.fstat(f.fileno()).st_size > 100_000_000:
+                return
+        time.sleep(0.1)
+
+out = session({"large.txt": large + (b"0123456789" * 7 + b"\n") * 1_408_450}, [3, b"X", SAVE, wait_for_large_save], cwd=H, env=henv)
 with open(os.path.join(H, "large.txt"), "rb") as source:
     check("File edges: edit and save 100 MB in the editor",
           source.read(18) == b"Xlarge-file-start\n" and os.fstat(source.fileno()).st_size > 100_000_000, True)
