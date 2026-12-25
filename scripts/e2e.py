@@ -28,13 +28,20 @@ def session(files, keys, cwd=WORK, env=None, noargs=False, crash=False, save_lim
     fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0))
     out = b""
     def pump(t=0.15):
+        """Read for at least `t` seconds. Then read until the output is quiet for 60 ms, up to 1 s more. A slow machine needs this."""
         nonlocal out
-        end = time.time() + t
-        while time.time() < end:
+        start = time.time()
+        end, last = start + t, start
+        while True:
+            now = time.time()
+            if now >= end and (now - last >= 0.06 or now >= start + t + 1.0):
+                return
             r, _, _ = select.select([fd], [], [], 0.03)
             if r:
-                try: out += os.read(fd, 65536)
+                try: chunk = os.read(fd, 65536)
                 except OSError: return
+                out += chunk
+                last = time.time()
     pump(0.4)
     for k in keys:
         if callable(k):
