@@ -1,21 +1,10 @@
-use super::{App, Focus, git, icons, width};
-use super::keys::COMMANDS;
-use ratatui::{Frame, crossterm::event::{KeyCode, KeyEvent, KeyModifiers}, layout::Rect, style::{Modifier, Style}, text::{Line, Span}, widgets::{Block, BorderType, Clear, Paragraph}};
+use super::{App, Focus, config::Config, git, width};
+use super::{keys::COMMANDS, menu::Menu};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use serde_json::{Value, json};
 use std::{path::{Path, PathBuf}, sync::{Arc, atomic::{AtomicBool, Ordering}, mpsc::{Receiver, TryRecvError, channel}}};
 use zein_core::{fuzzy, search::Hit};
 use zein_lsp::CompletionItem;
-use unicode_width::UnicodeWidthStr;
-
-/// A popup frame: rounded, with a small title.
-fn popup_block<'a>(t: &super::config::Theme, title: impl Into<String>) -> Block<'a> {
-    let title = title.into();
-    let block = Block::bordered().border_type(BorderType::Rounded).border_style(Style::new().fg(t.gutter)).style(Style::new().bg(t.popup_bg));
-    if title.trim().is_empty() {
-        return block;
-    }
-    block.title(Span::styled(format!(" {} ", title.trim()), Style::new().fg(t.accent).add_modifier(Modifier::BOLD)))
-}
-
 /// A list that the user filters by typing. Used by the palette and the file finder.
 pub(super) struct Picker {
     title: &'static str,
@@ -114,9 +103,14 @@ pub(super) struct Completions {
     pub(super) prefix: usize, // chars before the cursor that the choice replaces
 }
 
+enum Setting {
+    Theme, Pairs, Indent, Side, Icons, File,
+}
+
 pub(super) enum Overlay {
+    Settings(usize),
     Palette(Picker),
-    Targets(Picker, Vec<icons::RunTarget>),
+    Menu(Menu),
     Files(Picker),
     Find(FindBar),
     Goto(String),
@@ -217,6 +211,48 @@ impl App {
         self.find_jump(from, forward);
     }
 
+    fn settings(&self) -> [(&'static str, &'static str, Setting); 6] {
+        let on = |yes| if yes { "On" } else { "Off" };
+        [
+            ("Theme", self.cfg.theme.name, Setting::Theme),
+            ("Auto pairs", on(self.cfg.auto_pairs), Setting::Pairs),
+            ("Indentation", if self.cfg.use_tabs { "Tabs" } else { "Spaces" }, Setting::Indent),
+            ("Sidebar side", if self.cfg.sidebar_right { "Right" } else { "Left" }, Setting::Side),
+            ("Icons", on(self.cfg.icons), Setting::Icons),
+            ("Edit config.toml", "Open ›", Setting::File),
+        ]
+    }
+
+    fn settings_key(&mut self, mut selected: usize, code: KeyCode) {
+        let rows = self.settings();
+        match code {
+            KeyCode::Up => selected = selected.saturating_sub(1),
+            KeyCode::Down => selected = (selected + 1).min(rows.len() - 1),
+            KeyCode::Enter | KeyCode::Char(' ') => match rows[selected].2 {
+                Setting::Theme => self.cfg.theme = self.cfg.theme.next().tinted(self.terminal_bg),
+                Setting::Pairs => self.cfg.auto_pairs = !self.cfg.auto_pairs,
+                Setting::Indent => self.cfg.use_tabs = !self.cfg.use_tabs,
+                Setting::Side => self.cfg.sidebar_right = !self.cfg.sidebar_right,
+                Setting::Icons => self.cfg.icons = !self.cfg.icons,
+                Setting::File => {
+                    let Some(path) = Config::path() else {
+                        self.msg = "Cannot find the settings folder.".into();
+                        return;
+                    };
+                    if let Some(dir) = path.parent() && let Err(e) = std::fs::create_dir_all(dir) {
+                        self.msg = format!("Cannot open the settings folder. {e}");
+                        return;
+                    }
+                    self.open_file(path);
+                    self.focus = Focus::Editor;
+                    return;
+                }
+            },
+            _ => {}
+        }
+        self.overlay = Some(Overlay::Settings(selected));
+    }
+
     pub(super) fn overlay_key(&mut self, k: KeyEvent) {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         let alt = k.modifiers.contains(KeyModifiers::ALT);
@@ -243,6 +279,7 @@ impl App {
             return;
         }
         match self.overlay.take() {
+            Some(Overlay::Settings(selected)) => self.settings_key(selected, k.code),
             Some(Overlay::Palette(mut p)) => {
                 if k.code == KeyCode::Enter {
                     match p.selected() {
@@ -255,17 +292,17 @@ impl App {
                     self.overlay = Some(Overlay::Palette(p));
                 }
             }
-            Some(Overlay::Targets(mut p, list)) => {
-                if k.code == KeyCode::Enter {
-                    if let Some(i) = p.selected() {
-                        self.target = Some(list[i].clone());
-                        self.msg = format!("Run target: {}", list[i].label);
-                    }
-                } else {
-                    edit_picker(&mut p, &k);
-                    self.overlay = Some(Overlay::Targets(p, list));
+            Some(Overlay::Menu(mut m)) => match k.code {
+                KeyCode::Enter if m.sel < m.rows.len() => {
+                    let act = m.rows.swap_remove(m.sel).1;
+                    self.menu_act(act);
                 }
-            }
+                KeyCode::Up | KeyCode::Down => {
+                    m.sel = if k.code == KeyCode::Up { m.sel.saturating_sub(1) } else { (m.sel + 1).min(m.rows.len() - 1) };
+                    self.overlay = Some(Overlay::Menu(m));
+                }
+                _ => self.overlay = Some(Overlay::Menu(m)),
+            },
             Some(Overlay::Files(mut p)) => {
                 if k.code == KeyCode::Enter {
                     if let Some(load) = &mut p.loading {
@@ -410,7 +447,7 @@ impl App {
             return;
         }
         match &mut self.overlay {
-            Some(Overlay::Palette(p) | Overlay::Files(p) | Overlay::Targets(p, _)) => {
+            Some(Overlay::Palette(p) | Overlay::Files(p)) => {
                 p.query.push_str(line);
                 p.refilter();
                 return;
@@ -432,7 +469,7 @@ impl App {
                 bar.text.push_str(line);
                 return;
             }
-            Some(Overlay::Info(_) | Overlay::Complete(_) | Overlay::Recovery) => return,
+            Some(Overlay::Settings(_) | Overlay::Menu(_) | Overlay::Info(_) | Overlay::Complete(_) | Overlay::Recovery) => return,
             Some(Overlay::Goto(_)) => return,
             None => {}
         }
@@ -442,188 +479,90 @@ impl App {
         }
     }
 
-    pub(super) fn draw_overlay(&self, f: &mut Frame, edit: Rect) {
-        let t = &self.cfg.theme;
-        let bar = Style::new().bg(t.bar_bg);
-        let dim = Style::new().fg(t.gutter);
+    pub(super) fn choose_row(&mut self, row: usize, accept: bool) {
+        let settings_count = self.settings().len();
+        if let Some(overlay) = &mut self.overlay {
+            match overlay {
+                Overlay::Settings(selected) if row < settings_count => *selected = row,
+                Overlay::Palette(p) | Overlay::Files(p) if row < p.hits.len() => p.sel = row,
+                Overlay::Menu(m) if row < m.rows.len() => m.sel = row,
+                Overlay::Search(s) if row < s.hits.len() => s.sel = row,
+                Overlay::Complete(c) if row < c.items.len() => c.sel = row,
+                _ => return,
+            }
+        } else if let Some(start) = &mut self.start {
+            start.sel = row;
+        } else {
+            return;
+        }
+        if accept { self.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)); }
+    }
+
+    pub(super) fn dialog(&self, width: u16, height: u16) -> Value {
+        let visible = |s: &str| s.replace('\r', "␍").replace('\n', "↵").replace('\t', "⇥");
         match &self.overlay {
+            Some(Overlay::Settings(selected)) => {
+                let shown = height.saturating_sub(7).max(1) as usize;
+                let offset = (selected + 1).saturating_sub(shown);
+                let rows: Vec<_> = self.settings().into_iter().skip(offset).take(shown).map(|(label, value, _)| [label, value]).collect();
+                json!({"kind":"settings","title":"Settings","rows":rows,"selected":selected,"offset":offset})
+            }
             Some(Overlay::Recovery) => {
-                let area = f.area();
-                let w = area.width.min(72);
-                let rect = Rect::new(area.x + (area.width - w) / 2, area.y, w, area.height.min(5));
-                let block = popup_block(t, " Recover unsaved text ");
                 let name = self.recoveries.front().and_then(|entry| entry.path.as_deref())
                     .map_or_else(|| "untitled".into(), |path| path.display().to_string());
-                f.render_widget(Clear, rect);
-                let lines = vec![Line::raw(name), Line::raw("Enter: recover  Delete: discard  Esc: keep for later")];
-                f.render_widget(Paragraph::new(lines).block(block), rect);
+                json!({"kind":"info", "title":"Recover unsaved text", "lines":[name,"Enter  Recover    Delete  Discard    Esc  Keep for later"]})
             }
-            Some(Overlay::Palette(p) | Overlay::Files(p) | Overlay::Targets(p, _)) => {
-                let area = f.area();
-                let w = area.width.min(90);
-                let h = area.height.saturating_sub(4).clamp(3, 18);
-                let rect = Rect::new(area.x + (area.width - w) / 2, area.y + 1, w, h.min(area.height));
-                f.render_widget(Clear, rect);
-                let block = popup_block(t, format!(" {} ", p.title));
-                let inner = block.inner(rect);
-                f.render_widget(block, rect);
-                if inner.height == 0 {
-                    return;
-                }
-                let shown = (inner.height as usize).saturating_sub(1);
-                let off = p.sel.saturating_sub(shown.saturating_sub(1));
-                let mut lines = vec![Line::from(vec![Span::styled("> ", dim), Span::raw(p.query.as_str())])];
-                if p.loading.is_some() {
-                    lines.push(Line::styled("Loading files...", dim));
-                } else if p.hits.is_empty() {
-                    lines.push(Line::styled("No match", dim));
-                }
-                for (row, &i) in p.hits.iter().enumerate().skip(off).take(shown) {
-                    let (label, right) = &p.items[i];
-                    let room = (inner.width as usize).saturating_sub(right.width() + 2);
-                    let name = width::crop(label, room);
-                    let pad = (inner.width as usize).saturating_sub(name.width() + right.width() + 1);
-                    let style = if row == p.sel { Style::new().add_modifier(Modifier::REVERSED) } else { Style::new() };
-                    lines.push(Line::styled(format!(" {name}{}{right}", " ".repeat(pad)), style));
-                }
-                f.render_widget(Paragraph::new(lines), inner);
-                f.set_cursor_position((cursor_x(inner, 2, &p.query), inner.y));
+            Some(Overlay::Menu(m)) => {
+                let shown = height.saturating_sub(4).max(1) as usize;
+                let offset = (m.sel + 1).saturating_sub(shown);
+                let rows: Vec<_> = (offset..m.rows.len().min(offset + shown)).map(|i| [m.rows[i].0.as_str(), m.key(i)]).collect();
+                let (x, y) = m.at.map_or((-1, -1), |(x, y)| (i32::from(x), i32::from(y)));
+                json!({"kind":"menu","rows":rows,"selected":m.sel,"offset":offset,"x":x,"y":y})
             }
-            Some(Overlay::Find(fb)) => {
-                let rows = if fb.replace { 2 } else { 1 };
-                let rect = Rect::new(edit.x, (edit.y + edit.height).saturating_sub(rows), edit.width, rows.min(edit.height));
-                f.render_widget(Clear, rect);
-                let hint = if fb.bad {
-                    "The pattern is not valid"
-                } else if !fb.found {
-                    "No match"
-                } else if fb.replace {
-                    "Enter: next or replace  Tab: field  Alt+Enter: replace all  Alt+R: regex  Esc: close"
-                } else {
-                    "Enter or Down: next  Up: previous  Alt+R: regex  Esc: close"
-                };
-                let hint = if self.find_regex { format!("[regex] {hint}") } else { hint.to_string() };
-                let query = fb.query.replace('\r', "␍").replace('\n', "↵").replace('\t', "⇥");
-                let with = fb.with.replace('\r', "␍").replace('\n', "↵").replace('\t', "⇥");
-                let mut lines = vec![Line::from(vec![
-                    Span::styled(" Find: ", dim),
-                    Span::raw(query.as_str()),
-                    Span::styled(format!("   {hint}"), if fb.found { dim } else { Style::new().fg(t.error) }),
-                ])];
-                if fb.replace {
-                    lines.push(Line::from(vec![Span::styled(" With: ", dim), Span::raw(with.as_str())]));
-                }
-                f.render_widget(Paragraph::new(lines).style(bar), rect);
-                let (row, text) = if fb.field == 0 { (0, &query) } else { (1, &with) };
-                f.set_cursor_position((cursor_x(rect, 7, text), rect.y + row));
+            Some(Overlay::Palette(p) | Overlay::Files(p)) => {
+                let shown = height.saturating_sub(7).clamp(1, 12) as usize;
+                let offset = (p.sel + 1).saturating_sub(shown);
+                let rows: Vec<_> = p.hits.iter().skip(offset).take(shown).map(|&i| &p.items[i]).collect();
+                json!({"kind":"picker","title":p.title,"query":p.query,"rows":rows,"offset":offset,
+                       "selected":p.sel,"count":p.hits.len(),"busy":p.loading.is_some()})
             }
-            Some(Overlay::Search(sb)) => {
-                let area = f.area();
-                let w = area.width.min(110);
-                let h = area.height.saturating_sub(4).clamp(4, 24);
-                let rect = Rect::new(area.x + (area.width - w) / 2, area.y + 1, w, h.min(area.height));
-                f.render_widget(Clear, rect);
-                let block = popup_block(t, " Search in project ");
-                let inner = block.inner(rect);
-                f.render_widget(block, rect);
-                if inner.height < 2 {
-                    return;
-                }
-                let info = if sb.running() {
-                    format!("searching... {} found", sb.hits.len())
-                } else if sb.query != sb.ran {
-                    "press Enter to search".to_string()
-                } else if sb.hits.is_empty() {
-                    "no match".to_string()
-                } else {
-                    format!("{} found. Enter opens the match", sb.hits.len())
-                };
-                let mut lines = vec![
-                    Line::from(vec![Span::styled("> ", dim), Span::raw(sb.query.as_str())]),
-                    Line::styled(info, dim),
-                ];
-                let shown = (inner.height as usize).saturating_sub(2);
-                let off = sb.sel.saturating_sub(shown.saturating_sub(1));
-                for (row, h) in sb.hits.iter().enumerate().skip(off).take(shown) {
-                    let style = if row == sb.sel { Style::new().add_modifier(Modifier::REVERSED) } else { Style::new() };
-                    let text = format!(" {}:{}  {}", h.path, h.line + 1, h.text);
-                    lines.push(Line::styled(width::crop(&text, inner.width as usize).to_string(), style));
-                }
-                f.render_widget(Paragraph::new(lines), inner);
-                f.set_cursor_position((cursor_x(inner, 2, &sb.query), inner.y));
+            Some(Overlay::Search(s)) => {
+                let shown = height.saturating_sub(7).clamp(1, 18) as usize;
+                let offset = (s.sel + 1).saturating_sub(shown);
+                let rows: Vec<_> = s.hits.iter().skip(offset).take(shown).map(|h| {
+                    [format!("{}:{}  {}",h.path,h.line+1,width::crop(&h.text,width as usize)),String::new()]
+                }).collect();
+                let hint = if s.running() { format!("Searching… {} found",s.hits.len()) }
+                    else if s.query != s.ran { "Press Enter to search".into() }
+                    else if rows.is_empty() { "no match".into() }
+                    else { format!("{} found",s.hits.len()) };
+                json!({"kind":"picker","title":"Search in project","query":s.query,"rows":rows,
+                       "offset":offset,"selected":s.sel,"count":s.hits.len(),"hint":hint,"busy":s.running()})
             }
-            Some(Overlay::Info(lines)) => {
-                let area = f.area();
-                let w = area.width.saturating_sub(4).clamp(10, 100);
-                let h = (lines.len() as u16 + 2).min(area.height.saturating_sub(2)).max(3);
-                let rect = Rect::new(area.x + (area.width.saturating_sub(w)) / 2, (area.y + area.height).saturating_sub(h + 1), w, h);
-                f.render_widget(Clear, rect);
-                let block = popup_block(t, " Info (Esc closes) ");
-                let inner = block.inner(rect);
-                f.render_widget(block, rect);
-                let text: Vec<Line> = lines.iter().take(inner.height as usize).map(|l| Line::raw(width::crop(l, inner.width as usize))).collect();
-                f.render_widget(Paragraph::new(text), inner);
+            Some(Overlay::Find(f)) => {
+                let hint = if f.bad { "The pattern is not valid" }
+                    else if !f.found { "No match" }
+                    else if f.replace { "Tab field   Enter replace   Alt+Enter all   Alt+R regex" }
+                    else { "↑↓ matches   Alt+R regex   Esc close" };
+                json!({"kind":"bar","title":if self.find_regex {"Find [regex]"} else {"Find"},"query":visible(&f.query),
+                       "replace":f.replace,"with":visible(&f.with),"field":f.field,"hint":hint,"bad":f.bad || !f.found})
             }
+            Some(Overlay::Info(lines)) => json!({"kind":"info","title":"Info   Esc closes","lines":lines.iter().take(height as usize).collect::<Vec<_>>()}),
             Some(Overlay::Complete(c)) => {
-                let d = &self.docs[self.active];
-                let (l, col) = d.buf.line_col();
-                let col = width::cell_at(&d.buf.line_text(l), col, self.cfg.tab_size);
-                let x = self.edit_area.x.saturating_add(self.gutter).saturating_add(col.saturating_sub(d.sx).min(u16::MAX as usize) as u16);
-                let y = self.edit_area.y + l.saturating_sub(d.sy) as u16 + 1;
-                let area = f.area();
-                let w = (c.items.iter().map(|i| i.label.width() + i.detail.width() + 5).max().unwrap_or(12).clamp(14, 60) as u16).min(area.width);
-                let h = (c.items.len() as u16 + 2).min(area.height);
-                let x = x.min((area.x + area.width).saturating_sub(w));
-                let y = if y + h > area.y + area.height { y.saturating_sub(h + 1) } else { y };
-                let rect = Rect::new(x, y, w, h);
-                f.render_widget(Clear, rect);
-                let block = popup_block(t, String::new());
-                let inner = block.inner(rect);
-                f.render_widget(block, rect);
-                let lines: Vec<Line> = c
-                    .items
-                    .iter()
-                    .enumerate()
-                    .take(inner.height as usize)
-                    .map(|(i, it)| {
-                        let label = width::crop(&it.label, (inner.width as usize).saturating_sub(1));
-                        let room = (inner.width as usize).saturating_sub(label.width() + 2);
-                        let detail = width::crop(&it.detail, room);
-                        let pad = (inner.width as usize).saturating_sub(label.width() + detail.width() + 1);
-                        let style = if i == c.sel { Style::new().add_modifier(Modifier::REVERSED) } else { Style::new() };
-                        Line::styled(format!(" {label}{}{detail}", " ".repeat(pad)), style)
-                    })
-                    .collect();
-                f.render_widget(Paragraph::new(lines), inner);
+                let shown = height.saturating_sub(2).max(1) as usize;
+                let offset = (c.sel + 1).saturating_sub(shown);
+                let rows: Vec<_> = c.items.iter().skip(offset).take(shown).map(|i| [&i.label, &i.detail]).collect();
+                json!({"kind":"complete","rows":rows,"selected":c.sel,"offset":offset})
             }
             Some(Overlay::Name(nb)) => {
-                let rect = Rect::new(edit.x, (edit.y + edit.height).saturating_sub(1), edit.width, 1.min(edit.height));
-                f.render_widget(Clear, rect);
                 let what = if nb.folder { "New folder" } else { "New file" };
                 let place = nb.dir.strip_prefix(&self.root).ok().filter(|p| !p.as_os_str().is_empty()).map_or(String::new(), |p| format!(" in {}", p.display()));
-                let prefix = format!(" {what}{place}: ");
-                f.render_widget(Paragraph::new(Line::from(vec![Span::styled(prefix.clone(), dim), Span::raw(nb.text.as_str())])).style(bar), rect);
-                f.set_cursor_position((cursor_x(rect, prefix.width(), &nb.text), rect.y));
+                json!({"kind":"bar","title":format!("{what}{place}"),"query":nb.text})
             }
-            Some(Overlay::Goto(n)) => {
-                let rect = Rect::new(edit.x, (edit.y + edit.height).saturating_sub(1), edit.width, 1.min(edit.height));
-                f.render_widget(Clear, rect);
-                let total = self.docs[self.active].buf.line_count();
-                let line = Line::from(vec![
-                    Span::styled(format!(" Go to line (1-{total}): "), dim),
-                    Span::raw(n.as_str()),
-                ]);
-                f.render_widget(Paragraph::new(line).style(bar), rect);
-                let x = rect.x + format!(" Go to line (1-{total}): ").chars().count() as u16 + n.len() as u16;
-                f.set_cursor_position((x, rect.y));
-            }
-            None => {}
+            Some(Overlay::Goto(n)) => json!({"kind":"bar","title":format!("Go to line (1-{})",self.docs[self.active].buf.line_count()),"query":n}),
+            None => Value::Null,
         }
     }
-}
-
-fn cursor_x(rect: Rect, prefix: usize, text: &str) -> u16 {
-    rect.x + (prefix + text.width()).min(rect.width.saturating_sub(1) as usize) as u16
 }
 
 /// Handle a key that moves or edits the query of a picker.

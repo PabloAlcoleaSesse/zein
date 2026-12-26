@@ -2,11 +2,6 @@
 
 use std::path::Path;
 
-pub(super) const PLAY: &str = "\u{f04b}";
-pub(super) const SEARCH: &str = "\u{f002}";
-pub(super) const COMMANDS: &str = "\u{f120}";
-pub(super) const CLOSE: &str = "\u{f00d}";
-pub(super) const SETTINGS: &str = "\u{f013}";
 pub(super) const FOLDER: &str = "\u{f07b}";
 pub(super) const FOLDER_OPEN: &str = "\u{f07c}";
 

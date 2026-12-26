@@ -1,0 +1,689 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"image"
+	"image/color"
+	"strings"
+	"time"
+	"unicode"
+
+	tea "charm.land/bubbletea/v2"
+	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/ansi"
+)
+
+type ink struct{ color.Color }
+
+func (i *ink) UnmarshalJSON(b []byte) error {
+	switch b[0] {
+	case 'n':
+		i.Color = nil
+	case '[':
+		var rgb [3]uint8
+		if err := json.Unmarshal(b, &rgb); err != nil {
+			return err
+		}
+		i.Color = color.RGBA{rgb[0], rgb[1], rgb[2], 255}
+	default:
+		var n uint8
+		if err := json.Unmarshal(b, &n); err != nil {
+			return err
+		}
+		i.Color = ansi.BasicColor(n)
+	}
+	return nil
+}
+
+type theme struct {
+	Fg, Bg, Accent, Gutter, Selection, Line, PopupBg, BarBg, SideBg, TabActiveFg, TabActiveBg, StatusFg, StatusBg, Dir, Error, Warning, GitAdded ink
+}
+
+type rect struct{ X, Y, Width, Height int }
+
+func (r rect) bounds() image.Rectangle { return image.Rect(r.X, r.Y, r.X+r.Width, r.Y+r.Height) }
+
+type pane struct {
+	Area          rect
+	Thumb, Cursor *[2]int
+	Lines         []struct {
+		Mark, Number string
+		Color, Fg    ink
+		Current      bool
+		Spans        []struct {
+			Text  string
+			Style struct {
+				Fg, Underline                ink
+				Bold, Dim, Selected, Reverse bool
+			}
+		}
+	}
+}
+
+type menu struct {
+	Area                    rect
+	Greeting, Detail, Query string
+	Selected                int
+	Rows                    []struct {
+		Index                      int
+		Title, Label, Detail, Mark string
+		Color                      ink
+		Folder                     bool
+	}
+}
+
+type dialog struct {
+	Kind, Title, Query, With, Hint string
+	Lines                          []string
+	Rows                           [][2]string
+	Selected, Offset, Count, Field int
+	X, Y                           int
+	Replace, Bad, Busy             bool
+}
+
+type snapshot struct {
+	Theme                                          theme
+	Project, Target, Path, Branch, Note, Lang, Lsp string
+	Icons, SidebarFocus, Blank, Dirty, Saving      bool
+	Markdown                                       bool
+	Active, Line, Col, Errors, Warnings, Pad       int
+	Tabs                                           []string
+	Column, Side                                   rect
+	Panes                                          []pane
+	Files                                          []struct {
+		Text     string
+		Fg       ink
+		Selected bool
+	}
+	Menu        *menu
+	Overlay     *dialog
+	Wait        int
+	Quit, Probe bool
+	Copy        string
+	Run         *struct {
+		Program string
+		Args    []string
+		Pause   bool
+	}
+}
+
+type canvas struct {
+	*model
+	*uv.Buffer
+	theme
+	cursor *tea.Cursor
+	target image.Rectangle // the run button, where its menu opens
+}
+
+func (m *model) View() tea.View {
+	if m.cached != nil {
+		return *m.cached
+	}
+	v := tea.View{AltScreen: true, ReportFocus: true, MouseMode: tea.MouseModeAllMotion}
+	if m.width == 0 || m.height == 0 {
+		return v
+	}
+	m.zones = m.zones[:0]
+	c := canvas{m, uv.NewBuffer(m.width, m.height), m.state.Theme, nil, image.Rectangle{}}
+	if c.Bg.Color != nil {
+		c.fill(c.Bounds(), c.Bg)
+	}
+	if menu := m.state.Menu; menu != nil {
+		c.start(menu)
+	} else {
+		c.chrome()
+		for i, p := range m.state.Panes {
+			c.editor(p, i)
+		}
+		if m.state.Blank {
+			c.welcome()
+		}
+		c.status()
+	}
+	if d := m.state.Overlay; d != nil {
+		m.zones = m.zones[:0]
+		c.dialog(d)
+	}
+	v.Content = c.Render()
+	v.Cursor = c.cursor
+	m.cached = &v
+	return v
+}
+
+// File names, messages and buffer text must never supply terminal commands.
+func clean(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, s)
+}
+
+func (c *canvas) fill(r image.Rectangle, bg ink) {
+	cell := uv.EmptyCell
+	cell.Style.Bg = bg.Color
+	c.FillArea(&cell, r.Intersect(c.Bounds()))
+}
+
+func (c *canvas) put(x, y, end int, text string, fg, bg ink, attrs uint8) int {
+	return c.write(x, y, end, text, uv.Style{Fg: fg.Color, Bg: bg.Color, Attrs: attrs})
+}
+
+func (c *canvas) write(x, y, end int, text string, s uv.Style) int {
+	if s.Fg == nil {
+		s.Fg = c.Fg.Color
+	}
+	if s.Bg == nil {
+		s.Bg = c.Bg.Color
+	}
+	if s.Fg != nil && s.Fg == s.Bg {
+		s.Fg = c.Fg.Color
+		if s.Fg == s.Bg {
+			s.Fg = nil
+		}
+	}
+	for t := clean(text); len(t) > 0 && x < min(c.width, end); {
+		g, w := ansi.FirstGraphemeCluster(t, ansi.GraphemeWidth)
+		if x+w > min(c.width, end) {
+			break
+		}
+		if w > 0 {
+			c.SetCell(x, y, &uv.Cell{Content: g, Width: w, Style: s})
+		}
+		x += w
+		t = t[len(g):]
+	}
+	return x
+}
+
+func (c *canvas) caret(x, y int) {
+	if image.Pt(x, y).In(c.Bounds()) {
+		c.cursor = tea.NewCursor(x, y)
+		c.cursor.Shape = tea.CursorBar
+	}
+}
+
+func (c *canvas) input(x, y, end int, text string, bg ink, active bool) int {
+	text = clean(text)
+	if active && end > x {
+		text = ansi.TruncateLeft(text, max(0, ansi.StringWidth(text)-(end-x-1)), "")
+	}
+	x = c.put(x, y, end, text, c.Fg, bg, 0)
+	if active && x < end {
+		c.caret(x, y)
+	}
+	return x
+}
+
+func ctrl(key string) event { return event{Kind: "key", Text: key, Ctrl: true} }
+func (c *canvas) button(x, y, end int, label string, fg, bg ink, attrs uint8, action event) int {
+	r := image.Rect(x, y, min(end, x+ansi.StringWidth(clean(label))), y+1)
+	if x >= end {
+		return x
+	}
+	c.zones = append(c.zones, zone{r, action})
+	if c.hover.In(r) && c.state.Overlay == nil {
+		fg, bg, attrs = c.Accent, c.Selection, uv.AttrBold
+	}
+	return c.put(x, y, end, label, fg, bg, attrs)
+}
+
+const (
+	settingsIcon = "\uf013"
+	paletteIcon  = "\uf120"
+)
+
+func (c *canvas) chrome() {
+	s := &c.state
+	w := c.width
+	row := 1 + s.Pad // the tabs; a blank row of the bar is above them when Pad is 1
+	c.fill(image.Rect(0, 0, w, row+1), c.BarBg)
+	x := w
+	right := func(label string, fg ink, action event) {
+		x -= ansi.StringWidth(clean(label))
+		c.button(x, 0, w, label, fg, c.BarBg, 0, action)
+	}
+	if w >= 14 {
+		right(" ✕ ", c.Error, ctrl("q"))
+	}
+	if s.Icons && w >= 18 {
+		right(" "+settingsIcon+" ", c.Fg, event{Kind: "settings"})
+		right(" "+paletteIcon+" ", c.Accent, ctrl("k"))
+	} else if w >= 34 {
+		right(" Settings ", c.Fg, event{Kind: "settings"})
+		right(" Commands ", c.Accent, ctrl("k"))
+	}
+	if w >= 60 {
+		right(" Search ", c.Fg, ctrl("t"))
+	}
+	if s.Target != "" && w >= 40 {
+		// One split button. The arrow runs the target. The name and the small arrow open the list of targets.
+		label := " ▾ "
+		if w >= 68 && x > ansi.StringWidth(clean(s.Target))+22 {
+			label = " " + s.Target + " ▾ "
+		}
+		right(label, c.Fg, event{Kind: "key", Text: "f5", Shift: true})
+		c.target = image.Rect(x, 0, x+ansi.StringWidth(clean(label)), 1)
+		x--
+		c.put(x, 0, x+1, "│", c.Gutter, c.BarBg, 0)
+		right(" ▶ ", c.GitAdded, event{Kind: "key", Text: "f5"})
+	}
+	c.button(0, 0, x, " ≡ ", c.Accent, c.BarBg, uv.AttrBold, ctrl("b"))
+	project := clean(s.Project)
+	if s.Icons && x > 12 {
+		project = "\uf07c " + project
+	}
+	c.put(3, 0, x-1, ansi.Truncate(project, max(0, x-4), "…"), c.Fg, c.BarBg, uv.AttrBold)
+	a := s.Column
+	x = a.X
+	end := a.X + a.Width
+	first := 0
+	used := 0
+	for i := s.Active; i >= 0 && i < len(s.Tabs); i-- {
+		used += ansi.StringWidth(clean(s.Tabs[i]))
+		if i < s.Active && used > a.Width-3 {
+			break
+		}
+		first = i
+	}
+	for i := first; i < len(s.Tabs) && x < end; i++ {
+		fg, bg, attrs := c.Gutter, c.BarBg, uint8(0)
+		if i == s.Active {
+			fg, bg, attrs = c.TabActiveFg, c.TabActiveBg, uv.AttrBold
+		}
+		label := s.Tabs[i]
+		if i == s.Active && ansi.StringWidth(label) > end-x && end-x > 6 {
+			label = ansi.Truncate(clean(label), end-x-4, "…") + string([]rune(label)[len([]rune(label))-4:])
+		}
+		next := min(end, x+ansi.StringWidth(clean(label)))
+		if i == s.Active && next-x >= 5 {
+			c.zones = append(c.zones, zone{image.Rect(next-4, row, next, row+1), ctrl("w")})
+		}
+		x = c.button(x, row, end, label, fg, bg, attrs, event{Kind: "tab", Index: i})
+	}
+	if end-x >= 3 {
+		c.button(x, row, end, " + ", c.Accent, c.BarBg, 0, ctrl("n"))
+	}
+	if c.height >= 9 {
+		y, limit := row+1, end
+		c.fill(image.Rect(a.X, y, end, y+1), c.BarBg)
+		if s.Markdown && end-a.X >= 30 {
+			// The file is in write mode here. Read opens it in the leaf reader.
+			limit = end - 14
+			c.put(limit+1, y, end, " Write ", c.TabActiveFg, c.TabActiveBg, uv.AttrBold)
+			c.button(limit+8, y, end, " Read ", c.Gutter, c.BarBg, 0, event{Kind: "read"})
+		}
+		c.button(a.X, y, limit, " "+s.Path, c.Gutter, c.BarBg, 0, ctrl("p"))
+	}
+	b := s.Side
+	if b.Width < 4 {
+		return
+	}
+	br := b.X + b.Width
+	c.fill(image.Rect(b.X, row, br, c.height-1), c.SideBg)
+	edge := br
+	if b.X > 0 {
+		edge = b.X - 1
+	}
+	for y := row; y < c.height-1; y++ {
+		c.put(edge, y, edge+1, "│", c.Gutter, c.SideBg, 0)
+	}
+	c.button(b.X, row, br-3, " Files ", c.Accent, c.SideBg, uv.AttrBold, ctrl("e"))
+	c.button(br-3, row, br, " + ", c.Gutter, c.SideBg, 0, event{Kind: "key", Alt: true, Text: "n"})
+	for i, f := range s.Files {
+		y := b.Y + i
+		bg, attrs := c.SideBg, uint8(0)
+		if f.Selected {
+			attrs = uv.AttrBold
+		}
+		if f.Selected && s.SidebarFocus || c.hover.Y == y && c.hover.In(b.bounds()) {
+			bg = c.Selection
+			c.fill(image.Rect(b.X, y, br, y+1), bg)
+		}
+		c.put(b.X, y, br, f.Text, f.Fg, bg, attrs)
+	}
+}
+
+func (c *canvas) editor(p pane, i int) {
+	a := p.Area
+	end := a.X + a.Width - 1
+	if i > 0 {
+		for y := a.Y; y < a.Y+a.Height; y++ {
+			c.put(a.X-1, y, a.X, "│", c.Gutter, c.Bg, 0)
+		}
+	}
+	for j, line := range p.Lines {
+		y := a.Y + j
+		bg, attrs := c.Bg, uint8(0)
+		if line.Current {
+			attrs = uv.AttrBold
+			if c.theme.Line.Color != nil {
+				bg = c.theme.Line
+				c.fill(image.Rect(a.X, y, end, y+1), bg)
+			}
+		}
+		x := c.put(a.X, y, end, line.Mark, line.Color, bg, 0)
+		x = c.put(x, y, end, line.Number, line.Fg, bg, attrs)
+		for _, span := range line.Spans {
+			t := span.Style
+			st := uv.Style{Fg: t.Fg.Color, Bg: bg.Color}
+			if t.Selected {
+				st.Bg = c.Selection.Color
+			}
+			if t.Bold {
+				st.Attrs |= uv.AttrBold
+			}
+			if t.Dim {
+				st.Attrs |= uv.AttrFaint
+			}
+			if t.Reverse {
+				st.Attrs |= uv.AttrReverse
+			}
+			if t.Underline.Color != nil {
+				st.Underline = uv.UnderlineSingle
+				st.UnderlineColor = t.Underline.Color
+			}
+			x = c.write(x, y, end, span.Text, st)
+		}
+	}
+	if p.Thumb != nil && a.Width > 0 {
+		for j := 0; j < p.Thumb[1]; j++ {
+			c.put(end, a.Y+p.Thumb[0]+j, end+1, "┃", c.Gutter, c.Bg, 0)
+		}
+	}
+	if p.Cursor != nil {
+		c.caret(p.Cursor[0], p.Cursor[1])
+	}
+}
+
+func (c *canvas) welcome() {
+	if c.height < 15 || len(c.state.Panes) != 1 {
+		return
+	}
+	a := c.state.Panes[0].Area
+	if a.Width < 32 {
+		return
+	}
+	x, y := a.X+(a.Width-32)/2, a.Y+(a.Height-9)/3
+	c.fill(a.bounds(), c.Bg)
+	c.cursor = nil
+	c.put(x, y, x+32, c.state.Project, c.Accent, c.Bg, uv.AttrBold)
+	actions := []struct {
+		label, key string
+		e          event
+	}{
+		{"Open a file", "Ctrl+P", ctrl("p")}, {"Search in the project", "Ctrl+T", ctrl("t")},
+		{"New file", "Alt+N", event{Kind: "key", Text: "n", Alt: true}}, {"Command palette", "Ctrl+K", ctrl("k")},
+		{"Run", "F5", event{Kind: "key", Text: "f5"}}, {"Choose the run target", "Shift+F5", event{Kind: "key", Text: "f5", Shift: true}}, {"Quit", "Ctrl+Q", ctrl("q")},
+	}
+	for i, a := range actions {
+		c.button(x, y+2+i, x+32, fmt.Sprintf("%-24s%s", a.label, a.key), c.Fg, c.Bg, 0, a.e)
+	}
+}
+
+func (c *canvas) status() {
+	s := &c.state
+	w, y := c.width, c.height-1
+	bg := c.StatusBg
+	c.fill(image.Rect(0, y, w, y+1), bg)
+	pos := fmt.Sprintf(" Ln %d, Col %d ", s.Line, s.Col)
+	if w >= 60 {
+		pos += " " + s.Lang + " "
+	}
+	if s.Lsp != "" && w >= 72 {
+		pos += s.Lsp + " "
+	}
+	if s.Note != "" && ansi.StringWidth(clean(s.Note))+len(pos)+2 > w {
+		pos = ""
+	}
+	end := max(0, w-ansi.StringWidth(clean(pos)))
+	c.button(end, y, w, pos, c.StatusFg, bg, 0, ctrl("g"))
+	if s.Note != "" {
+		c.put(1, y, end, s.Note, c.StatusFg, bg, uv.AttrBold)
+		return
+	}
+	if s.Saving {
+		c.put(1, y, end, "Saving…", c.Accent, bg, 0)
+		return
+	}
+	x := 0
+	if s.Branch != "" {
+		branch := " " + s.Branch
+		if s.Icons {
+			branch = " \ue0a0 " + s.Branch
+		}
+		if s.Dirty {
+			branch += " *"
+		}
+		x = c.put(0, y, end, ansi.Truncate(clean(branch), max(0, end/2), "…"), c.Accent, bg, 0)
+	}
+	if s.Errors+s.Warnings > 0 {
+		label := fmt.Sprintf(" %d error", s.Errors)
+		if s.Errors != 1 {
+			label += "s"
+		}
+		label += fmt.Sprintf(" · %d warning", s.Warnings)
+		if s.Warnings != 1 {
+			label += "s"
+		}
+		fg := c.Warning
+		if s.Errors > 0 {
+			fg = c.Error
+		}
+		x = c.button(x, y, end, label, fg, bg, 0, event{Kind: "key", Text: "f8"})
+	}
+	for _, h := range [][2]string{{" Ctrl+K commands ", "k"}, {" Ctrl+P files ", "p"}, {" Ctrl+F find ", "f"}} {
+		if end-x < len(h[0]) {
+			break
+		}
+		x = c.button(x, y, end, h[0], c.StatusFg, bg, 0, ctrl(h[1]))
+	}
+}
+
+func (c *canvas) start(m *menu) {
+	a := m.Area
+	x, y, end := a.X, a.Y, a.X+a.Width
+	c.put(x+2, y, end, m.Greeting, c.Accent, c.Bg, uv.AttrBold)
+	c.put(x+2, y+1, end, m.Detail, c.Gutter, c.Bg, 0)
+	y += 3
+	c.fill(image.Rect(x, y, end, y+1), c.BarBg)
+	c.put(x, y, end, "▏ ", c.Accent, c.BarBg, uv.AttrBold)
+	if m.Query == "" {
+		c.put(x+2, y, end, "Search, or type a path or a new file name", c.Gutter, c.BarBg, 0)
+	}
+	c.input(x+2, y, end, m.Query, c.BarBg, true)
+	for i, r := range m.Rows {
+		row := y + 2 + i
+		if r.Title != "" {
+			c.put(x+2, row, end, r.Title, c.Gutter, c.Bg, uv.AttrBold)
+			continue
+		}
+		fg, bg, attrs := c.Fg, c.Bg, uint8(0)
+		if r.Folder {
+			fg = c.Dir
+		}
+		if r.Index == m.Selected {
+			fg, bg, attrs = c.Accent, c.Selection, uv.AttrBold
+			c.fill(image.Rect(x, row, end, row+1), bg)
+			c.put(x, row, end, "›", fg, bg, attrs)
+		}
+		next := c.put(x+2, row, end-1, r.Label, fg, bg, attrs)
+		c.put(next+2, row, end-1, r.Detail, c.Gutter, bg, 0)
+		c.put(end-1, row, end, r.Mark, r.Color, bg, 0)
+		c.zones = append(c.zones, zone{image.Rect(x, row, end, row+1), event{Kind: "choose", Index: r.Index}})
+	}
+	hint := "↑↓ Move   → Into   ← Back   Enter Open   Esc Editor   Ctrl+K Commands   Ctrl+Q Quit"
+	if c.width < ansi.StringWidth(hint) {
+		hint = "↑↓ Move   Enter Open   Esc Editor"
+	}
+	c.put(max(0, (c.width-ansi.StringWidth(hint))/2), c.height-1, c.width, hint, c.Gutter, c.Bg, 0)
+}
+
+func (c *canvas) dialog(d *dialog) {
+	cursor := c.cursor
+	c.cursor = nil
+	if d.Kind == "bar" {
+		a := c.state.Column
+		y := c.height - 2
+		if d.Replace {
+			y--
+		}
+		end := a.X + a.Width
+		c.fill(image.Rect(a.X, y, end, c.height-1), c.BarBg)
+		x := c.put(a.X, y, end, " "+d.Title+"  ", c.Accent, c.BarBg, uv.AttrBold)
+		x = c.input(x, y, end, d.Query, c.BarBg, d.Field == 0)
+		fg := c.Gutter
+		if d.Bad {
+			fg = c.Error
+		}
+		c.put(x+3, y, end, d.Hint, fg, c.BarBg, 0)
+		if d.Replace {
+			x = c.put(a.X, y+1, end, " With  ", c.Accent, c.BarBg, uv.AttrBold)
+			c.input(x, y+1, end, d.With, c.BarBg, d.Field == 1)
+		}
+		return
+	}
+	w := min(84, max(1, c.width-4))
+	h := max(1, len(d.Rows)) + 5
+	y := 1
+	switch d.Kind {
+	case "settings":
+		w = min(w, 68)
+		h += 2
+		y = max(0, (c.height-h)/2)
+	case "menu":
+		w = 8
+		for _, r := range d.Rows {
+			n := ansi.StringWidth(clean(r[0])) + 5
+			if r[1] != "" {
+				n += ansi.StringWidth(clean(r[1])) + 2
+			}
+			w = max(w, n)
+		}
+		w = min(w, c.width)
+		h = len(d.Rows) + 2
+	case "info":
+		h = len(d.Lines) + 2
+		y = max(0, (c.height-h)/3)
+	case "complete":
+		w = min(w, 56)
+		h = len(d.Rows) + 2
+		c.cursor = cursor
+	}
+	h = min(c.height, h)
+	x := (c.width - w) / 2
+	if d.Kind == "complete" && cursor != nil {
+		x = min(cursor.X, c.width-w)
+		y = cursor.Y + 1
+		if y+h > c.height {
+			y = max(0, cursor.Y-h)
+		}
+	}
+	if d.Kind == "menu" {
+		x, y = d.X, d.Y
+		if x < 0 && c.target.Empty() {
+			x, y = c.width-w, 1
+		} else if x < 0 {
+			x, y = c.target.Min.X, c.target.Max.Y
+		}
+		x = max(0, min(x, c.width-w))
+	}
+	y = min(y, c.height-h)
+	end := x + w
+	c.popup = image.Rect(x, y, end, y+h)
+	bg := c.PopupBg
+	c.fill(c.popup, bg)
+	if w < 4 || h < 2 {
+		return
+	}
+	rule := strings.Repeat("─", w-2)
+	c.put(x, y, end, "╭"+rule+"╮", c.Gutter, bg, 0)
+	c.put(x, y+h-1, end, "╰"+rule+"╯", c.Gutter, bg, 0)
+	for i := 1; i < h-1; i++ {
+		c.put(x, y+i, end, "│", c.Gutter, bg, 0)
+		c.put(end-1, y+i, end, "│", c.Gutter, bg, 0)
+	}
+	if d.Title != "" {
+		title := d.Title
+		if c.state.Icons {
+			switch title {
+			case "Settings":
+				title = settingsIcon + " " + title
+			case "Command palette":
+				title = paletteIcon + " " + title
+			}
+		}
+		limit := end - 1
+		if (d.Kind == "settings" || d.Kind == "picker") && w >= 12 {
+			limit = end - 5
+			c.button(limit, y, end-1, " ✕ ", c.Gutter, bg, 0, event{Kind: "key", Text: "esc"})
+		}
+		c.put(x+2, y, limit, " "+title+" ", c.Accent, bg, uv.AttrBold)
+	}
+	row := y + 1
+	if d.Kind == "info" {
+		for _, line := range d.Lines {
+			if row >= y+h-1 {
+				break
+			}
+			c.put(x+2, row, end-1, line, c.Fg, bg, 0)
+			row++
+		}
+		return
+	}
+	if d.Kind == "settings" && h >= 6 {
+		c.put(x+3, row, end-1, "This session", c.Gutter, bg, 0)
+		c.put(x, row+1, end, "├"+rule+"┤", c.Gutter, bg, 0)
+		row += 3
+		c.put(x+3, y+h-2, end-1, "↑↓ Move   Enter Change   Esc Close", c.Gutter, bg, 0)
+	}
+	if d.Kind == "picker" {
+		c.put(x+2, row, end-1, "›", c.Accent, bg, uv.AttrBold)
+		c.input(x+4, row, end-2, d.Query, bg, true)
+		c.put(x, row+1, end, "├"+rule+"┤", c.Gutter, bg, 0)
+		row += 2
+		hint := d.Hint
+		if hint == "" {
+			hint = fmt.Sprintf("%d results", d.Count)
+		}
+		if d.Busy {
+			spinner := []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
+			if d.Hint == "" {
+				hint = "Loading files…"
+			}
+			hint = spinner[time.Now().UnixMilli()/80%10] + " " + hint
+		}
+		if len(d.Rows) == 0 && !d.Busy {
+			c.put(x+2, row, end-2, "No match", c.Gutter, bg, 0)
+		}
+		if h >= 6 {
+			c.put(x+2, y+h-2, end-1, hint+"    ↑↓ Move   Enter Open   Esc Close", c.Gutter, bg, 0)
+		}
+	}
+	for i, r := range d.Rows {
+		if row >= y+h-1 {
+			break
+		}
+		at := i + d.Offset
+		fg, detail, fill, attrs := c.Fg, c.Gutter, bg, uint8(0)
+		if at == d.Selected {
+			fg, detail, fill, attrs = c.TabActiveFg, c.TabActiveFg, c.TabActiveBg, uv.AttrBold
+			if fill.Color == nil || fill.Color == bg.Color {
+				fill = c.Selection
+			}
+			c.fill(image.Rect(x+1, row, end-1, row+1), fill)
+			c.put(x+1, row, end-1, "›", fg, fill, attrs)
+		}
+		right := clean(r[1])
+		if ansi.StringWidth(right) > w/2 {
+			right = ""
+		}
+		rx := end - 2 - ansi.StringWidth(right)
+		c.put(x+3, row, rx-1, ansi.Truncate(clean(r[0]), max(0, rx-x-4), "…"), fg, fill, attrs)
+		c.put(rx, row, end-1, right, detail, fill, 0)
+		c.zones = append(c.zones, zone{image.Rect(x+1, row, end-1, row+1), event{Kind: "choose", Index: at}})
+		row++
+	}
+}
