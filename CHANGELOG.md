@@ -14,9 +14,11 @@ The project follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
-- A filled active tab with soft edges (it uses the line colour or the selection colour when the theme has no tab colour), a dim `files` group label in the sidebar, and no divider line when the sidebar has its own background.
-- The sidebar header is a chip of its own, with a margin at each end. The path line under the tabs starts where the text starts.
-- The option `frame = true` draws a rounded line around the editor. The sidebar stays outside. It is also in Settings.
+- On terminals that support graphics, Zein draws small, smooth curves on the active tab and the sidebar header.
+- If the theme has no tab colour, the active tab uses the line colour or the selection colour.
+- Click the project name in the sidebar to focus the file list. If the sidebar has its own background, Zein hides the divider.
+- The path below the tabs starts where the text starts.
+- The `frame = true` option draws separate frames around the sidebar and the editor. You can also select **Frame** in Settings.
 
 - Start menu with recent folders, folder browsing and a welcome pane.
 - File sidebar with new files and new folders.

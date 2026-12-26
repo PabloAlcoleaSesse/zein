@@ -40,6 +40,9 @@ def session(files, keys, cwd=WORK, env=None, noargs=False, crash=False, save_lim
             if r:
                 try: chunk = os.read(fd, 65536)
                 except OSError: return
+                # Answer the graphics check so Bubble Tea can finish before the terminal closes.
+                if b"\x1b[c" in out[-2:] + chunk:
+                    os.write(fd, b"\x1b[?62;22c")
                 out += chunk
                 last = time.time()
     pump(0.4)
@@ -537,7 +540,7 @@ text = "\n".join(screen(session({"f.txt": "x\n"}, [], cwd=FR, env=frenv)))
 check("Frame: off by default", "╭" in text or "╰" in text, False)
 open(os.path.join(FR, "cfg", "zein", "config.toml"), "w").write("frame = true\n")
 text = "\n".join(screen(session({"f.txt": "x\n"}, [], cwd=FR, env=frenv)))
-check("Frame: frame = true draws the rounded corners", all(c in text for c in "╭╮╰╯"), True)
+check("Frame: the files and the editor have separate frames", all(text.count(c) == 2 for c in "╭╮╰╯"), True)
 # File safety and display checks.
 H = os.path.join(WORK, "harden")
 os.makedirs(os.path.join(H, "cfg", "zein"))

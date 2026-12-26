@@ -325,7 +325,9 @@ impl App {
                 self.select_tab(self.docs.len() - 1);
             }
             Cmd::ToggleSidebar => {
-                let from = if self.side_area.width == 0 { 0 } else { self.side_area.width + 1 };
+                let from = if self.side_area.width == 0 { 0 }
+                    else if self.cfg.sidebar_right { self.body.right() - self.side_area.x + 1 }
+                    else { self.side_area.right() + 1 };
                 self.slide = Some((std::time::Instant::now(), from));
                 self.sidebar = if self.body.width < super::draw::COMPACT { self.focus != Focus::Sidebar } else { !self.sidebar };
                 self.focus = if self.sidebar && self.body.width < super::draw::COMPACT { Focus::Sidebar } else { Focus::Editor };

@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"math"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -118,6 +120,7 @@ type canvas struct {
 	theme
 	cursor *tea.Cursor
 	target image.Rectangle // the run button, where its menu opens
+	images []tea.Image
 }
 
 func (m *model) View() tea.View {
@@ -129,7 +132,7 @@ func (m *model) View() tea.View {
 		return v
 	}
 	m.zones = m.zones[:0]
-	c := canvas{m, uv.NewBuffer(m.width, m.height), m.state.Theme, nil, image.Rectangle{}}
+	c := canvas{model: m, Buffer: uv.NewBuffer(m.width, m.height), theme: m.state.Theme}
 	if c.Bg.Color != nil {
 		c.fill(c.Bounds(), c.Bg)
 	}
@@ -144,7 +147,10 @@ func (m *model) View() tea.View {
 			c.welcome()
 		}
 		c.status()
-		c.frame()
+		if m.state.Frame {
+			c.frame(m.state.Column)
+			c.frame(m.state.Side)
+		}
 	}
 	if d := m.state.Overlay; d != nil {
 		m.zones = m.zones[:0]
@@ -152,6 +158,7 @@ func (m *model) View() tea.View {
 	}
 	v.Content = c.Render()
 	v.Cursor = c.cursor
+	v.Images = c.images
 	m.cached = &v
 	return v
 }
@@ -166,12 +173,10 @@ func clean(s string) string {
 	}, s)
 }
 
-// frame draws a rounded line around the editor column. Its left edge is also the line between the files and the code.
-// Rust keeps the rows and the columns free.
-func (c *canvas) frame() {
-	a := c.state.Column
+// Rust reserves the border cells around each pane.
+func (c *canvas) frame(a rect) {
 	left, right, top, bottom := a.X-1, a.X+a.Width, 2*c.state.Pad, c.height-2 // the top edge is the blank row above the tabs
-	if !c.state.Frame || left < 0 || right >= c.width || bottom-top < 3 {
+	if a.Width == 0 || left < 0 || right >= c.width || bottom-top < 3 {
 		return
 	}
 	line := func(x, y int, s string) { c.put(x, y, x+1, s, c.Gutter, c.BarBg, 0) }
@@ -187,6 +192,50 @@ func (c *canvas) frame() {
 	line(right, top, "╮")
 	line(left, bottom, "╰")
 	line(right, bottom, "╯")
+}
+
+// Paint only the outside of the curve. The terminal keeps the fill colour under it.
+type pillCorner struct {
+	size  image.Point
+	band  color.NRGBA
+	right bool
+}
+
+func (p pillCorner) Bounds() image.Rectangle { return image.Rectangle{Max: p.size} }
+func (p pillCorner) ColorModel() color.Model { return color.NRGBAModel }
+func (p pillCorner) At(x, y int) color.Color {
+	if p.right {
+		x = p.size.X - 1 - x
+	}
+	y = min(y, p.size.Y-1-y)
+	r := min(float64(p.size.X), float64(p.size.Y)/4)
+	dx, dy := max(0, r-float64(x)-0.5), max(0, r-float64(y)-0.5)
+	p.band.A = uint8(255 * min(1, max(0, math.Hypot(dx, dy)-r+0.5)))
+	return p.band
+}
+
+func (c *canvas) pillEnds(start, row, end int, fill, band ink) {
+	if band.Color == nil {
+		band = c.Bg
+	}
+	if band.Color == nil {
+		band = c.terminalBg
+	}
+	if c.cell.X > 0 && c.cell.Y > 0 && band.Color != nil {
+		bg := color.NRGBAModel.Convert(band.Color).(color.NRGBA)
+		for _, x := range []int{start, end - 1} {
+			c.put(x, row, x+1, " ", fill, fill, 0)
+			corner := pillCorner{c.cell, bg, x != start}
+			c.images = append(c.images, tea.Image{Image: corner, X: x, Y: row, Width: 1, Height: 1, Fit: tea.FitStretch})
+		}
+		return
+	}
+	left, right := "▐", "▌"
+	if c.state.Icons {
+		left, right = "\ue0b6", "\ue0b4"
+	}
+	c.put(start, row, start+1, left, fill, band, 0)
+	c.put(end-1, row, end, right, fill, band, 0)
 }
 
 // pillBg is the colour of the active tab. A theme without a tab colour uses the line colour, then the selection colour.
@@ -372,10 +421,11 @@ func (c *canvas) chrome() {
 			c.zones = append(c.zones, zone{close, action})
 		}
 		x = c.button(x, row, end, label, fg, bg, attrs, event{Kind: "tab", Index: i}) // one blank cell follows the tab
+		if c.hover.In(image.Rect(start, row, next, row+1)) && s.Overlay == nil {
+			bg = c.Selection
+		}
 		if i == s.Active && bg.Color != nil && next-start >= 5 {
-			// Half blocks make a soft edge on both ends. They work in every font.
-			c.put(start, row, start+1, "▐", bg, c.BarBg, 0)
-			c.put(next-1, row, next, "▌", bg, c.BarBg, 0)
+			c.pillEnds(start, row, next, bg, c.BarBg)
 		}
 		if r := []rune(label); whole && len(r) >= 5 && next-start == len(r) {
 			if s.Icons && i < len(s.TabIcons) && s.TabIcons[i].Color != nil {
@@ -437,10 +487,12 @@ func (c *canvas) chrome() {
 	if s.Pad > 0 && c.BarBg.Color != nil {
 		head, plusEnd, x0, lead = c.BarBg, br-1, b.X+1, strings.Repeat(" ", s.Pad)
 		c.fill(image.Rect(x0, row, br-1, row+1), head)
+		if s.Icons {
+			c.pillEnds(b.X, row, br, head, c.SideBg)
+		}
 	}
-	const group = "files "
-	c.button(x0, row, br-3, lead+group, c.Gutter, head, 0, ctrl("e"))
-	c.put(x0+len(lead)+len(group), row, br-3, ansi.Truncate(clean(s.Project), max(0, b.Width-len(lead)-len(group)-4), "…"), c.Accent, head, uv.AttrBold)
+	name := ansi.Truncate(clean(s.Project), max(0, br-3-x0-len(lead)), "…")
+	c.button(x0, row, br-3, lead+name, c.Accent, head, uv.AttrBold, ctrl("e"))
 	c.button(br-3, row, plusEnd, " + ", c.Gutter, head, 0, event{Kind: "key", Alt: true, Text: "n"})
 	for i, f := range s.Files {
 		y := b.Y + i
@@ -713,6 +765,9 @@ func (c *canvas) dialog(d *dialog) {
 	y = min(y, c.height-h)
 	end := x + w
 	c.popup = image.Rect(x, y, end, y+h)
+	c.images = slices.DeleteFunc(c.images, func(im tea.Image) bool {
+		return image.Pt(im.X, im.Y).In(c.popup)
+	})
 	bg := c.PopupBg
 	c.fill(c.popup, bg)
 	if w < 4 || h < 2 {

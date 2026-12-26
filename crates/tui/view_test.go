@@ -244,21 +244,23 @@ func TestActiveTabIsASoftPill(t *testing.T) {
 		th := &m.state.Theme
 		th.BarBg, th.TabActiveBg, th.TabActiveFg, th.Line, th.Selection = rgb(10, 10, 10), tc.tab, rgb(255, 255, 255), tc.line, tc.sl
 		raw := strings.Split(m.View().Content, "\n")[1]
-		// Half blocks make a soft edge. They work in every font.
 		if !strings.Contains(raw, "▐") || !strings.Contains(raw, "▌") || strings.ContainsAny(raw, "\ue0b6\ue0b4") || !strings.Contains(raw, tc.code) {
 			t.Fatalf("%s: %q", tc.name, raw)
 		}
 	}
 }
 
-func TestSidebarHasAGroupLabel(t *testing.T) {
+func TestSidebarProjectNameFocusesTheFiles(t *testing.T) {
 	m := model{width: 60, height: 24}
 	m.state.Project = "proj"
 	m.state.Column = rect{X: 20, Width: 40}
 	m.state.Side = rect{X: 0, Y: 3, Width: 20, Height: 10}
 	head := ansi.Cut(screen(&m)[1], 0, 20)
-	if !strings.Contains(head, "files") || !strings.Contains(head, "proj") || strings.Index(head, "files") > strings.Index(head, "proj") {
+	if !strings.HasPrefix(head, " proj ") || strings.Contains(head, "files") {
 		t.Fatalf("sidebar header %q", head)
+	}
+	if e := m.mouse(tea.MouseClickMsg{X: 2, Y: 1, Button: tea.MouseLeft}); e != ctrl("e") {
+		t.Fatalf("focus sidebar: %+v", e)
 	}
 }
 
@@ -276,29 +278,125 @@ func TestSoftLayersHaveNoDivider(t *testing.T) {
 	}
 }
 
-func TestFrameSurroundsTheEditorOnly(t *testing.T) {
-	m := model{width: 40, height: 20}
+func TestPillsHaveSmoothCorners(t *testing.T) {
+	m := model{width: 60, height: 24}
+	m.state.Pad, m.state.Icons = 1, true
+	m.state.Project = "project"
+	m.state.Side = rect{Y: 5, Width: 20}
+	m.state.Column = rect{X: 21, Width: 39}
+	m.state.Theme.BarBg, m.state.Theme.SideBg = rgb(10, 10, 10), rgb(20, 20, 20)
+	m.state.Theme.TabActiveBg = rgb(60, 60, 90)
+	m.state.Tabs = []string{"  a.txt ✕  ", "  b.txt ✕  "}
+	row := screen(&m)[3]
+	if !strings.HasPrefix(row, "\ue0b6 project") || ansi.Cut(row, 18, 20) != "+\ue0b4" || ansi.Cut(row, 22, 33) != "\ue0b6 a.txt ✕ \ue0b4" {
+		t.Fatalf("pills: %q", row)
+	}
+	if e := m.mouse(tea.MouseClickMsg{X: 18, Y: 3, Button: tea.MouseLeft}); !e.Alt || e.Text != "n" {
+		t.Fatalf("new file: %+v", e)
+	}
+	if e := m.mouse(tea.MouseClickMsg{X: 30, Y: 3, Button: tea.MouseLeft}); e != ctrl("w") {
+		t.Fatalf("close tab: %+v", e)
+	}
+	m.hover.X, m.hover.Y = 25, 3
+	m.state.Theme.Selection = rgb(70, 70, 70)
+	c := canvas{model: &m, Buffer: uv.NewBuffer(m.width, m.height), theme: m.state.Theme}
+	c.chrome()
+	if c.CellAt(22, 3).Style.Fg != c.Selection.Color || c.CellAt(32, 3).Style.Fg != c.Selection.Color {
+		t.Fatal("the ends must match the tab when the mouse is over it")
+	}
+}
+
+func TestPillCornersUseQuarterHeightCurves(t *testing.T) {
+	m := model{width: 60, height: 24}
+	m.state.Pad, m.state.Icons = 1, true
+	m.state.Side = rect{Y: 5, Width: 20}
+	m.state.Column = rect{X: 21, Width: 39}
+	m.state.Theme.BarBg, m.state.Theme.SideBg = rgb(10, 10, 10), rgb(20, 20, 20)
+	m.state.Theme.TabActiveBg = ink{ansi.BasicColor(6)}
+	m.state.Tabs = []string{"  a.txt ✕  "}
+	m.View()
+	m.Update(tea.ImageSupportMsg{Protocol: tea.ImageProtocolKitty, CellWidth: 10, CellHeight: 20})
+	v := m.View()
+	if len(v.Images) != 4 {
+		t.Fatalf("got %d ends", len(v.Images))
+	}
+	for _, end := range v.Images {
+		x := 0
+		if end.X == 19 || end.X == 32 {
+			x = 9
+		}
+		alpha := func(y int) uint32 {
+			_, _, _, a := end.Image.At(x, y).RGBA()
+			return a
+		}
+		if end.Y != 3 || end.Width != 1 || end.Height != 1 || alpha(0) != 65535 || alpha(19) != 65535 || alpha(5) != 0 || alpha(14) != 0 {
+			t.Fatalf("the corner at %d must leave a straight middle", end.X)
+		}
+		if alpha(3) == 0 || alpha(3) == 65535 {
+			t.Fatal("the curve needs a smooth edge")
+		}
+	}
+	m.state.Overlay = &dialog{Kind: "menu", X: 20, Y: 2, Rows: [][2]string{{"Close", ""}}}
+	screen(&m)
+	for _, end := range m.cached.Images {
+		if end.X == 22 {
+			t.Fatal("the corner covers the menu")
+		}
+	}
+}
+
+func TestPillCornersKeepTheTerminalPalette(t *testing.T) {
+	m := model{width: 60, height: 24}
+	m.state.Icons = true
+	m.state.Tabs = []string{"  a.txt ✕  "}
+	m.state.Column = rect{Width: 60}
+	// A user can switch to the terminal theme after the graphics check.
+	m.state.Theme.BarBg = rgb(10, 10, 10)
+	_, cmd := m.Update(tea.ImageSupportMsg{Protocol: tea.ImageProtocolKitty, CellWidth: 10, CellHeight: 20})
+	if cmd == nil {
+		t.Fatal("the corners need the terminal background colour")
+	}
+	m.Update(tea.BackgroundColorMsg{Color: rgb(17, 26, 39).Color})
+	m.state.Theme = theme{TabActiveBg: ink{ansi.BasicColor(6)}}
+	v := m.View()
+	if len(v.Images) != 2 || !strings.Contains(v.Content, "46m") {
+		t.Fatalf("the tab lost its palette colour: %q", v.Content)
+	}
+	if r, _, _, _ := v.Images[0].Image.At(0, 0).RGBA(); r != 17*257 {
+		t.Fatal("the corner must match the terminal background")
+	}
+}
+
+func TestFramesAroundFilesAndEditor(t *testing.T) {
+	m := model{width: 60, height: 20}
 	m.state.Pad = 1
-	m.state.Side = rect{X: 0, Y: 5, Width: 10, Height: 12}
-	m.state.Column = rect{X: 11, Y: 5, Width: 27} // the frame is at columns 10 and 38
-	cell := func(row string, x int) string { return ansi.Cut(row, x, x+1) }
-	rows := screen(&m)
-	if strings.ContainsAny(strings.Join(rows, ""), "╭╮╰╯") {
+	m.state.Column = rect{X: 1, Width: 58}
+	if strings.ContainsAny(strings.Join(screen(&m), ""), "╭╮╰╯") {
 		t.Fatal("no frame is the default")
 	}
 	m.state.Frame = true
-	rows = screen(&m)
-	bottom := m.height - 2
-	if cell(rows[2], 10) != "╭" || cell(rows[2], 38) != "╮" || cell(rows[bottom], 10) != "╰" || cell(rows[bottom], 38) != "╯" {
-		t.Fatalf("corners: %q %q", rows[2], rows[bottom])
-	}
-	for _, y := range []int{3, 10, bottom - 1} {
-		if cell(rows[y], 10) != "│" || cell(rows[y], 38) != "│" {
-			t.Fatalf("row %d: %q", y, rows[y])
+	for _, panes := range [][2]rect{
+		{{X: 1, Width: 18}, {X: 21, Width: 38}},
+		{{X: 41, Width: 18}, {X: 1, Width: 38}},
+		{{}, {X: 1, Width: 58}},
+	} {
+		m.state.Side, m.state.Column = panes[0], panes[1]
+		rows := screen(&m)
+		for _, pane := range panes {
+			if pane.Width == 0 {
+				continue
+			}
+			left, end := pane.X-1, pane.X+pane.Width+1
+			rule := strings.Repeat("─", pane.Width)
+			if ansi.Cut(rows[2], left, end) != "╭"+rule+"╮" || ansi.Cut(rows[18], left, end) != "╰"+rule+"╯" {
+				t.Fatalf("corners: %q %q", rows[2], rows[18])
+			}
+			for _, y := range []int{3, 10, 17} {
+				if ansi.Cut(rows[y], left, left+1) != "│" || ansi.Cut(rows[y], end-1, end) != "│" {
+					t.Fatalf("row %d: %q", y, rows[y])
+				}
+			}
 		}
-	}
-	if strings.ContainsAny(ansi.Cut(rows[2], 0, 10), "╭─") || strings.ContainsAny(ansi.Cut(rows[bottom], 0, 10), "╰─") {
-		t.Fatalf("the sidebar is outside the frame: %q", rows[2])
 	}
 }
 
@@ -309,12 +407,16 @@ func TestSidebarHeaderIsItsOwnChip(t *testing.T) {
 	m.state.Column = rect{X: 20, Width: 40}
 	m.state.Side = rect{X: 0, Y: 5, Width: 20, Height: 10}
 	m.state.Theme.BarBg, m.state.Theme.SideBg = rgb(10, 10, 10), rgb(20, 20, 20)
-	raw := strings.Split(m.View().Content, "\n")[3]
-	head := ansi.Cut(raw, 0, 20)
-	// A margin cell with the colour of the band, the chip with the bar colour, and a margin cell again.
-	band, bar := "\x1b[48;2;20;20;20m ", "\x1b[48;2;10;10;10m"
-	if !strings.HasPrefix(head, band+bar) || !strings.Contains(head, "+"+band+bar) {
-		t.Fatalf("header %q", head)
+	c := canvas{model: &m, Buffer: uv.NewBuffer(m.width, m.height), theme: m.state.Theme}
+	c.chrome()
+	for x := range m.state.Side.Width {
+		want := c.BarBg
+		if x == 0 || x == m.state.Side.Width-1 {
+			want = c.SideBg
+		}
+		if c.CellAt(x, 3).Style.Bg != want.Color {
+			t.Fatalf("wrong header colour at column %d", x)
+		}
 	}
 }
 

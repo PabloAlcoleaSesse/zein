@@ -64,9 +64,12 @@ type model struct {
 	dragging      bool
 	wake          time.Time
 	cached        *tea.View
+	cell          image.Point
+	terminalBg    ink
+	tint          bool
 }
 
-func (m *model) Init() tea.Cmd { return nil }
+func (m *model) Init() tea.Cmd { return tea.RequestImageSupport }
 
 type tick time.Time
 
@@ -84,7 +87,20 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		e.Kind = "enhanced"
+	case tea.ImageSupportMsg:
+		m.cached, m.cell = nil, image.Point{}
+		if v.Protocol == tea.ImageProtocolKitty || v.Protocol == tea.ImageProtocolITerm2 || v.Protocol == tea.ImageProtocolSixel {
+			m.cell = image.Pt(v.CellWidth, v.CellHeight)
+			if !m.tint && m.terminalBg.Color == nil {
+				return m, tea.RequestBackgroundColor
+			}
+		}
+		return m, nil
 	case tea.BackgroundColorMsg:
+		m.cached, m.terminalBg = nil, ink{v.Color}
+		if !m.tint {
+			return m, nil
+		}
 		e = event{Kind: "background", Text: v.String()}
 	case tea.FocusMsg:
 		e.Kind = "focus"
@@ -131,6 +147,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	m.cached = nil
 	var commands []tea.Cmd
 	if next.Probe {
+		m.tint = true
 		commands = append(commands, tea.RequestBackgroundColor)
 	}
 	if next.Copy != "" {

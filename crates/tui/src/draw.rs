@@ -129,9 +129,9 @@ impl App {
         }
         let pad = u16::from(h >= ROOMY);
         let top = if h >= 9 { 3 } else { 2 } + 3 * pad;
-        self.body = Rect::new(0, 2 + 3 * pad, w, h.saturating_sub(3 + 3 * pad));
-        // The frame goes around the editor column and uses the blank row above the tabs. Its left edge is the line between the files and the code.
         let frame = u16::from(self.cfg.frame && pad > 0);
+        // Both frames use the blank row above the tabs and the row above the status bar.
+        self.body = Rect::new(0, 2 + 3 * pad, w, h.saturating_sub(3 + 3 * pad + frame));
         let show = self.sidebar && (w >= COMPACT || self.focus == Focus::Sidebar);
         let target = if show { clamp_sidebar(self.side_width, w) } else { 0 };
         let mut width = target;
@@ -141,9 +141,9 @@ impl App {
             if width == target { self.slide = None; }
         }
         let (side, column) = split_body(self.body, width > 1, self.cfg.sidebar_right, width);
-        let column = Rect::new(column.x + frame, column.y, column.width.saturating_sub(2 * frame), column.height.saturating_sub(frame));
-        let right = self.cfg.sidebar_right;
-        self.side_area = Rect::new(side.x + u16::from(right && side.width > 0), side.y, side.width.saturating_sub(1), side.height);
+        let column = Rect::new(column.x + frame, column.y, column.width.saturating_sub(2 * frame), column.height);
+        let inset = u16::from(side.width > 0 && (self.cfg.sidebar_right || frame > 0));
+        self.side_area = Rect::new(side.x + inset, side.y, side.width.saturating_sub(1 + frame), side.height);
         let rows = side.height as usize;
         self.side_off = self.side_off.min(self.sel).max((self.sel + 1).saturating_sub(rows));
         let n = self.panes.len() as u16;
@@ -339,6 +339,27 @@ mod tests {
         assert_eq!((side.x, side.width, edit.x, edit.width), (72, 28, 0, 72));
         let (side, edit) = split_body(body, false, true, 28);
         assert_eq!((side.width, edit), (0, body));
+    }
+
+    #[test]
+    fn the_files_fit_inside_the_frame_on_either_side() {
+        let mut app = App::new(vec![], crate::Config::parse("frame = true").0);
+        app.tree = (0..10).map(|i| crate::Node { path: format!("file{i}").into(), depth: 0, dir: false, open: false }).collect();
+        app.sel = 9;
+        for (right, x) in [(false, 1), (true, 73)] {
+            app.cfg.sidebar_right = right;
+            let view = app.view(100, 16);
+            assert_eq!(app.side_area, Rect::new(x, 5, 26, 9));
+            assert_eq!(app.edit_area.bottom(), app.side_area.bottom());
+            assert_eq!(view["files"][8]["selected"], true);
+            assert!(!app.side_area.contains(x, 14));
+            app.run(crate::keys::Cmd::ToggleSidebar, false);
+            assert_eq!(app.slide.take().unwrap().1, 28);
+            app.sidebar = true;
+        }
+        let view = app.view(100, 15);
+        assert_eq!(view["frame"], false);
+        assert_eq!(app.side_area, Rect::new(73, 2, 27, 12));
     }
 
     #[test]
