@@ -24,6 +24,15 @@ Rules for all phases:
 - [x] Default theme from the terminal palette. Select next match and several cursors (Ctrl+D).
 - [x] Start menu with recent folders and Git marks, `zein <folder>`, new files and folders, a sidebar that you can resize and put on the right.
 
+## Todo
+
+- [ ] Code completions: show them while the user types, for all languages with a server.
+- [ ] Several panes: design a way to open a file in a second pane from the sidebar, the tabs and the palette.
+- [ ] Detect run targets by themselves for more project types (Go, Java, Gradle, Maven, CMake, Python).
+- [ ] IDE features for languages, like CLion or IntelliJ: templates to make a class, a Java class with its package, and project wizards.
+- [ ] Git: a commit view with staging, and a commit graph view.
+- [ ] SSH: open and edit files on a remote machine.
+
 ## Ideas for next
 
 - [ ] Release packages for macOS and Linux (the release workflow builds archives, but nobody has run it). A Homebrew formula.

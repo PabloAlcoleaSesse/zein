@@ -150,8 +150,8 @@ os.makedirs(WORK, exist_ok=True)
 rd = lambda n="a.txt": open(os.path.join(WORK, n)).read()
 
 out = session({"side.txt": "SLIDE_MARK\n"}, [CTRL("b"), 0.3])
-check("Sidebar: animate the change and stop at the left edge", len(set(re.findall(rb"\x1b\[6;([0-9]+)H\x1b\[\?25h", out))) > 2 and col_of(out, "SLIDE_MARK") == 6, True)
-out = session({"a.txt": "one\n"}, [b"x", b"\x1b[<0;98;1M", b"\x1b[<0;98;1m", b"\x1b[<0;98;1M"], crash=True, env={"XDG_STATE_HOME": os.path.join(WORK,"close-state")})
+check("Sidebar: animate the change and stop at the left edge", len(set(re.findall(rb"\x1b\[7;([0-9]+)H\x1b\[\?25h", out))) > 2 and col_of(out, "SLIDE_MARK") == 6, True)
+out = session({"a.txt": "one\n"}, [b"x", b"\x1b[<0;98;2M", b"\x1b[<0;98;2m", b"\x1b[<0;98;2M"], crash=True, env={"XDG_STATE_HOME": os.path.join(WORK,"close-state")})
 check("Close: release the mouse between the two clicks to confirm", b"Unsaved changes" in out and b"\x1b[?1049l" in out, True)
 
 folder = {f"item-{i}.txt": "" for i in range(12)}
@@ -160,7 +160,7 @@ def query_row(keys):
 initial = query_row([])
 check("Menu: the search field stays in place as results change", initial >= 0 and query_row([b"item-11"]) == initial, True)
 
-settings = b"\x1b[<0;96;1M"
+settings = b"\x1b[<0;94;2M"
 prefs = {"XDG_CONFIG_HOME": os.path.join(WORK, "prefs")}
 config = Path(prefs["XDG_CONFIG_HOME"]) / "zein" / "config.toml"
 out = session({"a.txt": "original"}, [settings, ENTER, ESC, b"Z", SAVE], env=prefs)
@@ -178,7 +178,7 @@ check("Layout: a narrow window gives the editor the full width", 0 <= col_of(out
 out = session({"a.txt": "one\n"}, [CTRL("k"), b"\x1b[<0;1;20M", b"Z", SAVE])
 check("Palette: click outside to return to the editor", rd(), "Zone\n")
 out = session({"a.txt": "".join(f"row-{i}\n" for i in range(90))}, [b"\x1b[<65;60;8M", 0.2])
-check("Scroll: the wheel moves three lines", "row-3" in screen(out)[5], True)
+check("Scroll: the wheel moves three lines", "row-3" in screen(out)[6], True)
 
 session({"a.txt": "a\nb\nc\n"}, [ALT_DOWN, SAVE]); check("Alt+Down moves the line", rd(), "b\na\nc\n")
 session({"a.txt": "a\nb\nc\n"}, [DOWN, ALT_UP, SAVE]); check("Alt+Up moves the line", rd(), "b\na\nc\n")
@@ -232,7 +232,7 @@ def sidebar_config(text):
 sidebar_config("")
 base = col_of(session({"m.txt": "MARKER_Q\n"}, [0.3], env=SB), "MARKER_Q")
 check("Sidebar: the editor starts after the sidebar", base > 28, True)
-out = session({"m.txt": "MARKER_Q\n"}, [b"\x1b[<0;28;5M", b"\x1b[<32;41;5M", b"\x1b[<0;41;5m", 0.3], env=SB)
+out = session({"m.txt": "MARKER_Q\n"}, [b"\x1b[<0;28;7M", b"\x1b[<32;41;7M", b"\x1b[<0;41;7m", 0.3], env=SB)
 check("Sidebar: drag the border to make it wider", col_of(out, "MARKER_Q") - base, 13)
 out = session({"m.txt": "MARKER_Q\n"}, [b"\x1b.", 0.3], env=SB)
 check("Sidebar: Alt+. makes it wider", col_of(out, "MARKER_Q") - base, 4)
@@ -266,11 +266,11 @@ out = session({"m.txt": "x\n"}, [RIGHT_CLICK, 0.3])
 check("Menu: a right click in the editor opens the menu", b"Go to definition" in plain(out), True)
 session({"m.txt": "x\n"}, [RIGHT_CLICK, DOWN, DOWN, DOWN, ENTER, b"Z", SAVE])
 check("Menu: choose a row with the keys", rd("m.txt"), "Z")
-out = session({"n.md": "hi\n"}, [b"x", b"\x1bm", 0.3])
+out = session({"read-me.md": "hi\n"}, [b"x", b"\x1bm", 0.3])
 check("Read: an unsaved Markdown file must be saved first", b"Save the file first" in plain(out), True)
-out = session({"n.md": "hi\n"}, [b"\x1bm", 0.3], env={"PATH": "/usr/bin:/bin"})
+out = session({"read-me.md": "hi\n"}, [b"\x1bm", 0.3], env={"PATH": "/usr/bin:/bin"})
 check("Read: say it when leaf is not installed", b"Cannot find the leaf command" in plain(out), True)
-out = session({"n.txt": "hi\n"}, [b"\x1bm", 0.3])
+out = session({"read-me.txt": "hi\n"}, [b"\x1bm", 0.3])
 check("Read: only a Markdown file can be read", b"Only a Markdown file" in plain(out), True)
 out = session({"m.txt": "x\n"}, [ALT_N, b"../escape.txt", ENTER, 0.2])
 check("New file: a name outside the folder is refused", (b"inside" in out and b"folder" in out, os.path.exists(os.path.join(WORK, "..", "escape.txt"))), (True, False))
@@ -342,13 +342,13 @@ RIGHT, LEFT = b"\x1b[C", b"\x1b[D"
 text = "\n".join(screen(menu([DOWN, DOWN, RIGHT])))  # row 0 is the session, then state/ and sub/
 check("Menu: Right goes into a folder", "inner.txt" in text and "alpha.md" not in text, True)
 text = "\n".join(screen(menu([b"sub", ENTER, ESC])))
-check("Menu: Enter on a folder opens it as the project", "inner.txt" in text and "sub" in text.split("\n")[0], True)
+check("Menu: Enter on a folder opens it as the project", "inner.txt" in text and "sub" in text.split("\n")[1], True)
 text = "\n".join(screen(menu([DOWN, DOWN, RIGHT, LEFT])))
 check("Menu: Left comes back to the parent folder", "alpha.md" in text, True)
 text = "\n".join(screen(menu([LEFT])))
 check("Menu: Left goes above the project folder", "alpha.md" not in text and os.path.basename(L) in text, True)
 text = "\n".join(screen(session({"Makefile": "build:\ntest:\n"}, [CTRL("k"), b"run target", ENTER, DOWN, ENTER, 0.3], cwd=L, env=lenv, args=["."])))
-check("Run: the palette picks a target", "Run target: make test" in text and "make test" in text.splitlines()[0], True)
+check("Run: the palette picks a target", "Run target: make test" in text and "make test" in text.splitlines()[1], True)
 text = "\n".join(screen(session({"a.py": "print(1)\n"}, [CTRL("p"), b"a.py", ENTER, 0.4], cwd=WORK, env=lenv, args=["."])))
 check("Run: the top bar shows the target of the file", "python3 a.py" in text, True)
 text = "\n".join(screen(session({"m.txt": "x\n"}, [ESC, 0.2], args=["."])))
@@ -548,12 +548,12 @@ def read_test():
     with open(file, "rb") as source:
         return source.read()
 
-# The gutter takes six cells. The top bar, the tabs, the path line and two blank rows take five rows. The tab, CJK glyph, accented letter and emoji take nine.
+# The gutter takes six cells. The top bar, the tabs, the path line and three blank rows take six rows. The tab, CJK glyph, accented letter and emoji take nine.
 wide = "\t中e\u0301🙂z"
 right = b"\x1b[C"
 out = session({"test.txt": wide}, [right * 5], cwd=H, env=henv)
-check("Display: cursor uses screen cells", b"\x1b[6;16H" in out, True)
-click = lambda col: f"\x1b[<0;{col};6M".encode()
+check("Display: cursor uses screen cells", b"\x1b[7;16H" in out, True)
+click = lambda col: f"\x1b[<0;{col};7M".encode()
 session({"test.txt": wide}, [click(16), b"X", SAVE], cwd=H, env=henv)
 check("Display: mouse uses screen cells", read_test().decode(), "\t中e\u0301🙂Xz")
 

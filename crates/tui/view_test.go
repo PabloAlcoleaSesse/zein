@@ -136,8 +136,8 @@ func TestBarsHaveSpace(t *testing.T) {
 	m.state.Path = "a.md"
 	m.state.Project = "proj"
 	lines := screen(&m)
-	if strings.TrimSpace(lines[1]) != "" || !strings.Contains(lines[2], "a.md") || !strings.Contains(lines[3], "a.md") {
-		t.Fatalf("rows: %q", lines[:4])
+	if !strings.Contains(lines[1], "proj") || strings.TrimSpace(lines[0]+lines[2]) != "" || !strings.Contains(lines[3], "a.md") || !strings.Contains(lines[4], "a.md") {
+		t.Fatalf("rows: %q", lines[:5])
 	}
 }
 
@@ -146,16 +146,16 @@ func TestMarkdownToggle(t *testing.T) {
 	m.state.Markdown, m.state.Path = true, "notes.md"
 	m.state.Column = rect{Width: 100}
 	m.state.Pad = 1
-	row := screen(&m)[3]
+	row := screen(&m)[4]
 	if !strings.Contains(row, "Write") || !strings.Contains(row, "Read") {
 		t.Fatalf("no toggle in %q", row)
 	}
 	x := ansi.StringWidth(strings.Split(row, "Read")[0])
-	if e := m.mouse(tea.MouseClickMsg{X: x, Y: 3, Button: tea.MouseLeft}); e.Kind != "read" {
+	if e := m.mouse(tea.MouseClickMsg{X: x, Y: 4, Button: tea.MouseLeft}); e.Kind != "read" {
 		t.Fatalf("Read sent %+v", e)
 	}
 	m.state.Markdown = false
-	if strings.Contains(screen(&m)[3], "Write") {
+	if strings.Contains(screen(&m)[4], "Write") {
 		t.Fatal("toggle on a file that is not Markdown")
 	}
 }
@@ -196,20 +196,47 @@ func TestMenuPlacement(t *testing.T) {
 	}
 }
 
+func TestTabsKeepTheirPlace(t *testing.T) {
+	m := model{width: 80, height: 12}
+	m.state.Column = rect{Width: 80}
+	m.state.Tabs = []string{"  a.rs  ✕  ", "  b.rs    "}
+	at := func(active int) int {
+		m.state.Active = active
+		return strings.Index(screen(&m)[1], "b.rs")
+	}
+	if at(0) != at(1) || !strings.Contains(screen(&m)[1], "  ") {
+		t.Fatal("a tab moved when the active tab changed")
+	}
+}
+
+func TestSidebarGuidesAndPrompt(t *testing.T) {
+	m := model{width: 80, height: 20}
+	m.state.Project = "proj"
+	m.state.Side = rect{Y: 2, Width: 20, Height: 10}
+	m.state.Column = rect{X: 21, Width: 59}
+	m.state.Files = append(m.state.Files, fileRow{Text: " child", Depth: 2})
+	lines := screen(&m)
+	if !strings.Contains(lines[1], "proj") || !strings.HasPrefix(lines[2], " │ │ child") {
+		t.Fatalf("sidebar: %q %q", lines[1], lines[2])
+	}
+	m.state.Overlay = &dialog{Kind: "prompt", Title: "New file", Query: "abc", Hint: "Enter Create"}
+	lines = screen(&m)
+	if !strings.Contains(strings.Join(lines, "\n"), "› abc") || m.cached.Cursor == nil {
+		t.Fatal("no floating prompt with a caret")
+	}
+}
+
 func rgb(r, g, b uint8) ink { return ink{color.RGBA{r, g, b, 255}} }
 
-func TestActiveTabIsAPill(t *testing.T) {
-	for _, icons := range []bool{true, false} {
-		m := model{width: 60, height: 24}
-		m.state.Icons = icons
-		m.state.Column = rect{Width: 60}
-		m.state.Tabs = []string{"  a.txt ✕  ", "  b.txt  "}
-		m.state.Theme.BarBg, m.state.Theme.TabActiveBg, m.state.Theme.TabActiveFg = rgb(10, 10, 10), rgb(60, 60, 90), rgb(255, 255, 255)
-		row := screen(&m)[1]
-		pill := strings.Count(row, "\ue0b6") == 1 && strings.Count(row, "\ue0b4") == 1
-		if pill != icons || !strings.Contains(row, "a.txt ✕") || !strings.Contains(row, "b.txt") {
-			t.Fatalf("icons %t: %q", icons, row)
-		}
+func TestActiveTabIsFilledAndFlat(t *testing.T) {
+	m := model{width: 60, height: 24}
+	m.state.Icons = true
+	m.state.Column = rect{Width: 60}
+	m.state.Tabs = []string{"  a.txt ✕  ", "  b.txt  "}
+	m.state.Theme.BarBg, m.state.Theme.TabActiveBg, m.state.Theme.TabActiveFg = rgb(10, 10, 10), rgb(60, 60, 90), rgb(255, 255, 255)
+	raw := strings.Split(m.View().Content, "\n")[1]
+	if strings.ContainsAny(raw, "\ue0b6\ue0b4") || !strings.Contains(raw, "48;2;60;60;90") {
+		t.Fatalf("the active tab is a flat filled tab: %q", raw)
 	}
 }
 
@@ -249,12 +276,63 @@ func TestFrameSurroundsTheContent(t *testing.T) {
 	m.state.Frame = true
 	rows = screen(&m)
 	last := len(rows) - 1
-	if !strings.HasPrefix(rows[1], "╭─") || !strings.HasSuffix(rows[1], "─╮") || !strings.HasPrefix(rows[last-1], "╰─") || !strings.HasSuffix(rows[last-1], "─╯") {
-		t.Fatalf("corners: %q %q", rows[1], rows[last-1])
+	if !strings.HasPrefix(rows[2], "╭─") || !strings.HasSuffix(rows[2], "─╮") || !strings.HasPrefix(rows[last-1], "╰─") || !strings.HasSuffix(rows[last-1], "─╯") {
+		t.Fatalf("corners: %q %q", rows[2], rows[last-1])
 	}
-	for _, y := range []int{2, 10, last - 2} {
+	for _, y := range []int{3, 10, last - 2} {
 		if !strings.HasPrefix(rows[y], "│") || !strings.HasSuffix(rows[y], "│") {
 			t.Fatalf("row %d: %q", y, rows[y])
 		}
+	}
+}
+
+func TestSidebarHeaderIsItsOwnChip(t *testing.T) {
+	m := model{width: 60, height: 24}
+	m.state.Pad = 1
+	m.state.Project = "proj"
+	m.state.Column = rect{X: 20, Width: 40}
+	m.state.Side = rect{X: 0, Y: 5, Width: 20, Height: 10}
+	m.state.Theme.BarBg, m.state.Theme.SideBg = rgb(10, 10, 10), rgb(20, 20, 20)
+	raw := strings.Split(m.View().Content, "\n")[3]
+	head := ansi.Cut(raw, 0, 20)
+	// A margin cell with the colour of the band, the chip with the bar colour, and a margin cell again.
+	band, bar := "\x1b[48;2;20;20;20m ", "\x1b[48;2;10;10;10m"
+	if !strings.HasPrefix(head, band+bar) || !strings.Contains(head, "+"+band+bar) {
+		t.Fatalf("header %q", head)
+	}
+}
+
+func TestPathLineStartsWhereTheTextStarts(t *testing.T) {
+	m := model{width: 60, height: 24}
+	m.state.Pad = 1
+	m.state.Path = "a.md"
+	m.state.Column = rect{X: 10, Width: 50}
+	line := struct {
+		Mark, Number string
+		Color, Fg    ink
+		Current      bool
+		Spans        []struct {
+			Text  string
+			Style struct {
+				Fg, Underline                ink
+				Bold, Dim, Selected, Reverse bool
+			}
+		}
+	}{Mark: " ", Number: "  1  "}
+	m.state.Panes = []pane{{Area: rect{X: 10, Y: 6, Width: 50, Height: 5}, Lines: append([]struct {
+		Mark, Number string
+		Color, Fg    ink
+		Current      bool
+		Spans        []struct {
+			Text  string
+			Style struct {
+				Fg, Underline                ink
+				Bold, Dim, Selected, Reverse bool
+			}
+		}
+	}{}, line)}}
+	row := screen(&m)[4]
+	if at := strings.Index(row, "a.md"); at != 10+6 {
+		t.Fatalf("path at column %d: %q", at, row)
 	}
 }

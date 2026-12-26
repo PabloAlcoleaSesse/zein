@@ -559,7 +559,7 @@ impl App {
             Some(Overlay::Name(nb)) => {
                 let what = if nb.folder { "New folder" } else { "New file" };
                 let place = nb.dir.strip_prefix(&self.root).ok().filter(|p| !p.as_os_str().is_empty()).map_or(String::new(), |p| format!(" in {}", p.display()));
-                json!({"kind":"bar","title":format!("{what}{place}"),"query":nb.text})
+                json!({"kind":"prompt","title":format!("{what}{place}"),"query":nb.text,"hint":"Enter Create   Esc Cancel"})
             }
             Some(Overlay::Goto(n)) => json!({"kind":"bar","title":format!("Go to line (1-{})",self.docs[self.active].buf.line_count()),"query":n}),
             None => Value::Null,

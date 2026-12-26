@@ -82,6 +82,13 @@ type dialog struct {
 	Replace, Bad, Busy             bool
 }
 
+type fileRow struct {
+	Text       string
+	Fg, IconFg ink
+	Selected   bool
+	Depth      int
+}
+
 type snapshot struct {
 	Theme                                            theme
 	Project, Target, Path, Branch, Note, Lang, Lsp   string
@@ -91,17 +98,14 @@ type snapshot struct {
 	Tabs                                             []string
 	Column, Side                                     rect
 	Panes                                            []pane
-	Files                                            []struct {
-		Text     string
-		Fg       ink
-		Selected bool
-	}
-	Menu        *menu
-	Overlay     *dialog
-	Wait        int
-	Quit, Probe bool
-	Copy        string
-	Run         *struct {
+	TabIcons                                         []ink
+	Files                                            []fileRow
+	Menu                                             *menu
+	Overlay                                          *dialog
+	Wait                                             int
+	Quit, Probe                                      bool
+	Copy                                             string
+	Run                                              *struct {
 		Program string
 		Args    []string
 		Pause   bool
@@ -167,7 +171,7 @@ func (c *canvas) frame() {
 	if !c.state.Frame || c.width < 3 || c.height < 6 {
 		return
 	}
-	top, bottom, right := c.state.Pad, c.height-2, c.width-1 // the blank row above the tabs
+	top, bottom, right := 2*c.state.Pad, c.height-2, c.width-1 // the blank row above the tabs
 	line := func(x, y int, s string) { c.put(x, y, x+1, s, c.Gutter, c.BarBg, 0) }
 	for x := 1; x < right; x++ {
 		line(x, top, "─")
@@ -274,12 +278,18 @@ const (
 func (c *canvas) chrome() {
 	s := &c.state
 	w := c.width
-	row := 1 + s.Pad // the tabs; a blank row of the bar is above them when Pad is 1
-	c.fill(image.Rect(0, 0, w, row+1), c.BarBg)
-	x := w
+	// With Pad, the top bar is a band of three rows with its content in the middle one.
+	// The tab strip comes next. The path row and the editor have the background of the editor.
+	top, row, tb := s.Pad, 1+2*s.Pad, c.BarBg
+	if s.Pad > 0 && c.SideBg.Color != nil {
+		tb = c.SideBg
+	}
+	c.fill(image.Rect(0, 0, w, row), tb)
+	c.fill(image.Rect(0, row, w, row+1), c.BarBg)
+	x := w - 2*s.Pad
 	right := func(label string, fg ink, action event) {
 		x -= ansi.StringWidth(clean(label))
-		c.button(x, 0, w, label, fg, c.BarBg, 0, action)
+		c.button(x, top, w-2*s.Pad, label, fg, tb, 0, action)
 	}
 	if w >= 14 {
 		right(" ✕ ", c.Error, ctrl("q"))
@@ -301,24 +311,25 @@ func (c *canvas) chrome() {
 			label = " " + s.Target + " ▾ "
 		}
 		right(label, c.Fg, event{Kind: "key", Text: "f5", Shift: true})
-		c.target = image.Rect(x, 0, x+ansi.StringWidth(clean(label)), 1)
+		c.target = image.Rect(x, top, x+ansi.StringWidth(clean(label)), top+1)
 		x--
-		c.put(x, 0, x+1, "│", c.Gutter, c.BarBg, 0)
+		c.put(x, top, x+1, "│", c.Gutter, tb, 0)
 		right(" ▶ ", c.GitAdded, event{Kind: "key", Text: "f5"})
 	}
-	c.button(0, 0, x, " ≡ ", c.Accent, c.BarBg, uv.AttrBold, ctrl("b"))
+	margin := 2 * s.Pad
+	c.button(margin, top, x, " ≡ ", c.Accent, tb, uv.AttrBold, ctrl("b"))
 	project := clean(s.Project)
 	if s.Icons && x > 12 {
 		project = "\uf07c " + project
 	}
-	c.put(3, 0, x-1, ansi.Truncate(project, max(0, x-4), "…"), c.Fg, c.BarBg, uv.AttrBold)
+	c.put(margin+4, top, x-1, ansi.Truncate(project, max(0, x-margin-5), "…"), c.Fg, tb, uv.AttrBold)
 	a := s.Column
-	x = a.X
+	x = a.X + s.Pad
 	end := a.X + a.Width
 	first := 0
 	used := 0
 	for i := s.Active; i >= 0 && i < len(s.Tabs); i-- {
-		used += ansi.StringWidth(clean(s.Tabs[i]))
+		used += ansi.StringWidth(clean(s.Tabs[i])) + 1
 		if i < s.Active && used > a.Width-3 {
 			break
 		}
@@ -328,36 +339,68 @@ func (c *canvas) chrome() {
 		fg, bg, attrs := c.Gutter, c.BarBg, uint8(0)
 		if i == s.Active {
 			fg, bg, attrs = c.TabActiveFg, c.TabActiveBg, uv.AttrBold
+			if s.Pad > 0 {
+				fg, bg = c.Accent, c.Bg // the active tab joins the editor below it
+			}
 		}
 		label := s.Tabs[i]
 		if i == s.Active && ansi.StringWidth(label) > end-x && end-x > 6 {
 			label = ansi.Truncate(clean(label), end-x-4, "…") + string([]rune(label)[len([]rune(label))-4:])
 		}
-		next := min(end, x+ansi.StringWidth(clean(label)))
-		if i == s.Active && next-x >= 5 {
-			c.zones = append(c.zones, zone{image.Rect(next-4, row, next, row+1), ctrl("w")})
-		}
 		start := x
-		x = c.button(x, row, end, label, fg, bg, attrs, event{Kind: "tab", Index: i})
-		if i == s.Active && s.Icons && next-start >= 5 {
-			// Round caps over the two blank cells at both ends make a pill.
-			c.put(start, row, start+1, "\ue0b6", bg, c.BarBg, 0)
-			c.put(next-1, row, next, "\ue0b4", bg, c.BarBg, 0)
+		next := min(end, x+ansi.StringWidth(clean(label)))
+		whole := label == s.Tabs[i]
+		var close image.Rectangle
+		if next-x >= 5 {
+			close = image.Rect(next-4, row, next, row+1)
+			action := event{Kind: "closetab", Index: i}
+			if i == s.Active {
+				action = ctrl("w")
+			}
+			c.zones = append(c.zones, zone{close, action})
 		}
+		x = c.button(x, row, end, label, fg, bg, attrs, event{Kind: "tab", Index: i}) // one blank cell follows the tab
+		if r := []rune(label); whole && len(r) >= 5 && next-start == len(r) {
+			if s.Icons && i < len(s.TabIcons) && s.TabIcons[i].Color != nil {
+				c.put(start+2, row, end, string(r[2]), s.TabIcons[i], bg, attrs)
+			}
+			mark, markFg := string(r[len(r)-3]), c.Gutter
+			switch {
+			case mark == "●":
+				markFg = c.Warning
+			case i == s.Active:
+				markFg = c.Accent
+			}
+			if c.hover.In(close) && c.state.Overlay == nil {
+				markFg = c.Error
+			}
+			if close != (image.Rectangle{}) {
+				c.put(next-3, row, end, mark, markFg, bg, attrs)
+			}
+		}
+		x++
 	}
 	if end-x >= 3 {
 		c.button(x, row, end, " + ", c.Accent, c.BarBg, 0, ctrl("n"))
 	}
 	if c.height >= 9 {
-		y, limit := row+1, end
-		c.fill(image.Rect(a.X, y, end, y+1), c.BarBg)
+		y, limit, pathBg := row+1, end, c.BarBg
+		if s.Pad > 0 {
+			pathBg = c.Bg
+		}
+		c.fill(image.Rect(a.X, y, end, y+1), pathBg)
 		if s.Markdown && end-a.X >= 30 {
 			// The file is in write mode here. Read opens it in the leaf reader.
 			limit = end - 14
 			c.put(limit+1, y, end, " Write ", c.TabActiveFg, c.TabActiveBg, uv.AttrBold)
-			c.button(limit+8, y, end, " Read ", c.Gutter, c.BarBg, 0, event{Kind: "read"})
+			c.button(limit+8, y, end, " Read ", c.Gutter, pathBg, 0, event{Kind: "read"})
 		}
-		c.button(a.X, y, limit, " "+s.Path, c.Gutter, c.BarBg, 0, ctrl("p"))
+		// The path starts where the text starts.
+		indent := 1 + s.Pad
+		if len(s.Panes) > 0 && len(s.Panes[0].Lines) > 0 {
+			indent = max(indent, ansi.StringWidth(s.Panes[0].Lines[0].Mark+s.Panes[0].Lines[0].Number))
+		}
+		c.button(a.X, y, limit, strings.Repeat(" ", indent)+s.Path, c.Gutter, pathBg, 0, ctrl("p"))
 	}
 	b := s.Side
 	if b.Width < 4 {
@@ -372,10 +415,16 @@ func (c *canvas) chrome() {
 	for y := row; y < c.height-1 && !c.layered(); y++ {
 		c.put(edge, y, edge+1, "│", c.Gutter, c.SideBg, 0)
 	}
-	const group = " files "
-	c.button(b.X, row, br-3, group, c.Gutter, c.SideBg, 0, ctrl("e"))
-	c.put(b.X+len(group), row, br-3, ansi.Truncate(clean(s.Project), max(0, b.Width-len(group)-4), "…"), c.Accent, c.SideBg, 0)
-	c.button(br-3, row, br, " + ", c.Gutter, c.SideBg, 0, event{Kind: "key", Alt: true, Text: "n"})
+	// With Pad the header is a chip of its own. It has the colour of the bars, with one cell of margin at each end.
+	head, plusEnd, x0, lead := c.SideBg, br, b.X, strings.Repeat(" ", 1+s.Pad)
+	if s.Pad > 0 && c.BarBg.Color != nil {
+		head, plusEnd, x0, lead = c.BarBg, br-1, b.X+1, strings.Repeat(" ", s.Pad)
+		c.fill(image.Rect(x0, row, br-1, row+1), head)
+	}
+	const group = "files "
+	c.button(x0, row, br-3, lead+group, c.Gutter, head, 0, ctrl("e"))
+	c.put(x0+len(lead)+len(group), row, br-3, ansi.Truncate(clean(s.Project), max(0, b.Width-len(lead)-len(group)-4), "…"), c.Accent, head, uv.AttrBold)
+	c.button(br-3, row, plusEnd, " + ", c.Gutter, head, 0, event{Kind: "key", Alt: true, Text: "n"})
 	for i, f := range s.Files {
 		y := b.Y + i
 		bg, attrs := c.SideBg, uint8(0)
@@ -386,7 +435,13 @@ func (c *canvas) chrome() {
 			bg = c.Selection
 			c.fill(image.Rect(b.X, y, br, y+1), bg)
 		}
-		c.put(b.X, y, br, f.Text, f.Fg, bg, attrs)
+		for k := 0; k < f.Depth; k++ {
+			c.put(b.X+1+2*k, y, br, "│", c.Gutter, bg, 0)
+		}
+		c.put(b.X+2*f.Depth, y, br, f.Text, f.Fg, bg, attrs)
+		if r := []rune(f.Text); f.IconFg.Color != nil && len(r) > 1 {
+			c.put(b.X+2*f.Depth+1, y, br, string(r[1]), f.IconFg, bg, attrs)
+		}
 	}
 }
 
@@ -597,6 +652,10 @@ func (c *canvas) dialog(d *dialog) {
 		w = min(w, 68)
 		h += 2
 		y = max(0, (c.height-h)/2)
+	case "prompt":
+		w = min(56, max(1, c.width-4))
+		h = 6
+		y = max(0, (c.height-h)/3)
 	case "menu":
 		w = 8
 		for _, r := range d.Rows {
@@ -667,6 +726,13 @@ func (c *canvas) dialog(d *dialog) {
 		c.put(x+2, y, limit, " "+title+" ", c.Accent, bg, uv.AttrBold)
 	}
 	row := y + 1
+	if d.Kind == "prompt" {
+		c.fill(image.Rect(x+2, y+2, end-2, y+3), c.BarBg)
+		c.put(x+2, y+2, end-2, " ›", c.Accent, c.BarBg, uv.AttrBold)
+		c.input(x+5, y+2, end-3, d.Query, c.BarBg, true)
+		c.put(x+3, y+4, end-2, d.Hint, c.Gutter, bg, 0)
+		return
+	}
 	if d.Kind == "info" {
 		for _, line := range d.Lines {
 			if row >= y+h-1 {

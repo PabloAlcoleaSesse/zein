@@ -89,7 +89,7 @@ impl Theme {
         let Some(bg) = background.filter(|_| matches!(self.name, "terminal" | "mono")) else { return self };
         let color = |(r, g, b)| Color::Rgb(r, g, b);
         let chrome = color(probe::chrome(bg));
-        (self.side_bg, self.bar_bg, self.status_bg) = (chrome, chrome, chrome);
+        (self.side_bg, self.bar_bg, self.status_bg) = (color(probe::sidebar(bg)), chrome, chrome);
         self.line = color(probe::line(bg));
         // The active tab joins the editor: it keeps the background of the terminal.
         (self.tab_active_bg, self.tab_active_fg) = (Color::Reset, self.accent);
@@ -207,7 +207,7 @@ impl Theme {
             bar_bg: rgb(0x21252b),
             bg: rgb(0x282c34),
             fg: rgb(0xabb2bf),
-            side_bg: rgb(0x21252b),
+            side_bg: rgb(0x1b1f24),
             tab_active_fg: rgb(0xe6e9ef),
             tab_active_bg: rgb(0x282c34),
             status_fg: rgb(0xabb2bf),

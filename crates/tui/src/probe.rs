@@ -22,6 +22,11 @@ pub(super) fn chrome(bg: Rgb) -> Rgb {
     scale(bg, if is_dark(bg) { 0.78 } else { 0.95 })
 }
 
+/// Darker than the bars: the sidebar is its own section.
+pub(super) fn sidebar(bg: Rgb) -> Rgb {
+    scale(bg, if is_dark(bg) { 0.66 } else { 0.91 })
+}
+
 /// A little different from `bg`: the line of the cursor.
 pub(super) fn line(bg: Rgb) -> Rgb {
     if is_dark(bg) { lift(bg, 12) } else { scale(bg, 0.96) }

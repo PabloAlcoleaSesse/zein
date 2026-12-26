@@ -70,6 +70,11 @@ impl Event {
                 app.focus = Focus::Editor;
                 app.select_tab(self.index);
             }
+            "closetab" if self.index < app.docs.len() => {
+                let armed = std::mem::take(&mut app.confirm) && app.active == self.index;
+                app.select_tab(self.index);
+                app.close_tab(self.index, armed);
+            }
             "settings" => app.run(Cmd::Settings, false),
             "read" => app.run(Cmd::Read, false),
             "context" => app.context_menu(self.x, self.y),

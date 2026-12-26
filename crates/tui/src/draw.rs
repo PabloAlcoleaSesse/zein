@@ -36,17 +36,13 @@ struct Style {
 
 const MIN_SIDEBAR: u16 = 10;
 pub(super) const COMPACT: u16 = 52;
-/// From this height, the bars have space around them: a blank row below the top bar and below the path.
+/// From this height, the bars have space around them: the top bar has three rows, and a blank row follows the path.
 const ROOMY: u16 = 16;
 
-/// The text of a tab. Only the active tab has a close mark. A changed file shows a dot.
-pub(super) fn tab_label(name: &str, dirty: bool, active: bool) -> String {
-    let tail = match (dirty, active) {
-        (true, _) => " ●",
-        (false, true) => " ✕",
-        (false, false) => "",
-    };
-    format!("  {name}{tail}  ")
+/// The text of a tab. Every tab has a close mark. A changed file shows a dot in its place.
+pub(super) fn tab_label(icon: &str, name: &str, dirty: bool) -> String {
+    let icon = if icon.is_empty() { String::new() } else { format!("{icon} ") };
+    format!("  {icon}{name}{}  ", if dirty { " ●" } else { " ✕" })
 }
 
 /// The folders and the file name of `path`, from the project folder. An unsaved tab is `untitled`.
@@ -132,10 +128,10 @@ impl App {
             return json!({"theme":self.cfg.theme, "overlay":overlay, "menu":self.menu(Rect::new(0, 0, w, h.saturating_sub(1)))});
         }
         let pad = u16::from(h >= ROOMY);
-        let top = if h >= 9 { 3 } else { 2 } + 2 * pad;
+        let top = if h >= 9 { 3 } else { 2 } + 3 * pad;
         // The frame needs the blank row above the tabs. It takes one column on each side and the row above the status bar.
         let frame = u16::from(self.cfg.frame && pad > 0);
-        self.body = Rect::new(frame, 2 + 2 * pad, w.saturating_sub(2 * frame), h.saturating_sub(3 + 2 * pad + frame));
+        self.body = Rect::new(frame, 2 + 3 * pad, w.saturating_sub(2 * frame), h.saturating_sub(3 + 3 * pad + frame));
         let show = self.sidebar && (w >= COMPACT || self.focus == Focus::Sidebar);
         let target = if show { clamp_sidebar(self.side_width, w) } else { 0 };
         let mut width = target;
@@ -166,7 +162,9 @@ impl App {
             if i == self.pane { self.pane_view(i, self.active, d.sx, d.sy) }
             else { self.pane_view(i, p.doc, p.sx, p.sy) }
         }).collect();
-        let tabs: Vec<_> = self.docs.iter().enumerate().map(|(i, doc)| tab_label(&doc.name(), doc.buf.is_dirty(), i == self.active)).collect();
+        let icons = self.cfg.icons;
+        let tabs: Vec<_> = self.docs.iter().map(|doc| tab_label(if icons { icons::file(&doc.name()) } else { "" }, &doc.name(), doc.buf.is_dirty())).collect();
+        let tab_icons: Vec<_> = self.docs.iter().map(|doc| if icons { icons::file_color(&doc.name()) } else { Color::Reset }).collect();
         let target = self.target.clone().or_else(|| icons::targets(d.buf.path.as_deref(), &self.root).into_iter().next());
         let target = target.map(|t| ellipsis(&t.label, 24));
         let files: Vec<_> = self.tree.iter().enumerate().skip(self.side_off).take(rows).map(|(i, n)| {
@@ -188,8 +186,13 @@ impl App {
                 None if n.dir => t.dir,
                 None => t.fg,
             };
-            let label = format!(" {}{icon} {name}", "  ".repeat(n.depth));
-            json!({"text": ellipsis(&label, self.side_area.width as usize), "fg": fg, "selected": i == self.sel})
+            let label = format!(" {icon} {name}");
+            let icon_fg = match (self.cfg.icons, n.dir) {
+                (false, _) => Color::Reset,
+                (true, true) => icons::FOLDER_COLOR,
+                (true, false) => icons::file_color(&name),
+            };
+            json!({"text": ellipsis(&label, (self.side_area.width as usize).saturating_sub(2 * n.depth)), "depth": n.depth, "fg": fg, "iconFg": icon_fg, "selected": i == self.sel})
         }).collect();
         let (l, c) = d.buf.line_col();
         let problem = d.diags.iter().find(|g| g.line <= l && l <= g.end_line).and_then(|g| g.message.lines().next());
@@ -201,7 +204,7 @@ impl App {
         json!({
             "theme":self.cfg.theme, "overlay":overlay,
             "project":project_name(&self.root), "target":target, "icons":self.cfg.icons,
-            "pad":pad, "frame":frame > 0, "markdown":d.buf.path.as_deref().is_some_and(super::read::is_markdown), "tabs":tabs, "active":self.active, "column":column, "side":self.side_area, "files":files,
+            "pad":pad, "frame":frame > 0, "markdown":d.buf.path.as_deref().is_some_and(super::read::is_markdown), "tabs":tabs, "tabIcons":tab_icons, "active":self.active, "column":column, "side":self.side_area, "files":files,
             "sidebarFocus":self.focus == Focus::Sidebar, "panes":panes, "blank":blank,
             "path":breadcrumb(d.buf.path.as_deref(), &self.root).join(" › "),
             "branch":self.branch, "dirty":!self.git_status.is_empty(), "note":note, "saving":d.saving,
@@ -356,11 +359,10 @@ mod tests {
     }
 
     #[test]
-    fn only_the_active_tab_has_a_close_mark() {
-        assert_eq!(tab_label("a.rs", false, true), "  a.rs ✕  ");
-        assert_eq!(tab_label("a.rs", false, false), "  a.rs  ");
-        assert_eq!(tab_label("a.rs", true, false), "  a.rs ●  ");
-        assert_eq!(tab_label("a.rs", true, true), "  a.rs ●  ");
+    fn every_tab_has_a_close_mark() {
+        assert_eq!(tab_label("", "a.rs", false), "  a.rs ✕  ");
+        assert_eq!(tab_label("", "a.rs", true), "  a.rs ●  ");
+        assert_eq!(tab_label("I", "a.rs", false), "  I a.rs ✕  ");
     }
 
     #[test]

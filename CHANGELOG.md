@@ -14,7 +14,8 @@ The project follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
-- Pill-shaped active tab (with Nerd Font icons), a dim `files` group label in the sidebar, and no divider line when the sidebar has its own background.
+- A filled active tab, a dim `files` group label in the sidebar, and no divider line when the sidebar has its own background.
+- The sidebar header is a chip of its own, with a margin at each end. The path line under the tabs starts where the text starts.
 - The option `frame = true` draws a rounded line around the sidebar and the editor. It is also in Settings.
 
 - Start menu with recent folders, folder browsing and a welcome pane.

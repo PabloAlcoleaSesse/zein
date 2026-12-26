@@ -12,6 +12,10 @@ pub(super) enum Act {
     /// Open a file, or open or close a folder of the sidebar.
     Entry(usize),
     CopyPath(PathBuf),
+    /// Ask to delete a file or a folder of the sidebar.
+    AskDelete(PathBuf, (u16, u16)),
+    Delete(PathBuf),
+    Nothing,
 }
 
 pub(super) struct Menu {
@@ -56,6 +60,12 @@ impl App {
                 self.copy = true;
                 self.msg = "Path copied.".into();
             }
+            Act::AskDelete(path, at) => {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                let rows = vec![(format!("Delete {name} for good"), Act::Delete(path.clone())), ("Cancel".into(), Act::Nothing)];
+                self.overlay = Some(Overlay::Menu(Menu { rows, sel: 1, at: Some(at) }));
+            }
+            Act::Delete(path) => self.delete_entry(path),
             _ => {}
         }
     }
@@ -93,6 +103,7 @@ impl App {
             rows.push((first.to_string(), Act::Entry(i)));
             rows.extend(command_rows(&[(Cmd::NewFile, "New file"), (Cmd::NewFolder, "New folder")]));
             rows.push(("Copy path".into(), Act::CopyPath(node.path.clone())));
+            rows.push(("Delete".into(), Act::AskDelete(node.path.clone(), (x, y))));
         } else if let Some(i) = self.pane_rects.iter().position(|r| r.contains(x, y)) {
             if i != self.pane {
                 self.focus_pane(i);

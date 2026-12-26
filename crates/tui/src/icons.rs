@@ -1,5 +1,6 @@
 //! Nerd Font icons for the sidebar and the top bar, and the command that the run button starts.
 
+use super::config::Color;
 use std::path::Path;
 
 pub(super) const FOLDER: &str = "\u{f07b}";
@@ -28,6 +29,33 @@ pub(super) fn file(name: &str) -> &'static str {
         "c" | "h" => "\u{e61e}",
         "go" => "\u{e627}",
         _ => "\u{f15b}",
+    }
+}
+
+pub(super) const FOLDER_COLOR: Color = Color::Indexed(4);
+
+/// The colour of the icon of a file. It is an ANSI colour, so it follows the theme of the terminal.
+/// Unknown files keep the colour of the terminal.
+pub(super) fn file_color(name: &str) -> Color {
+    let ansi = Color::Indexed;
+    match name {
+        "Cargo.lock" | "package-lock.json" => return ansi(8),
+        ".gitignore" | ".gitattributes" => return ansi(1),
+        "Makefile" | "Dockerfile" => return ansi(6),
+        _ => {}
+    }
+    match Path::new(name).extension().and_then(|e| e.to_str()).unwrap_or("") {
+        "rs" => ansi(9),
+        "py" => ansi(11),
+        "js" | "mjs" | "cjs" | "json" => ansi(3),
+        "ts" | "tsx" | "css" => ansi(12),
+        "md" => ansi(6),
+        "toml" | "yml" | "yaml" | "ini" => ansi(5),
+        "lua" | "c" | "h" => ansi(4),
+        "html" => ansi(1),
+        "sh" | "bash" | "zsh" => ansi(2),
+        "go" => ansi(14),
+        _ => Color::Reset,
     }
 }
 
@@ -105,6 +133,13 @@ mod tests {
         assert_eq!(file("main.rs"), "\u{e7a8}");
         assert_eq!(file("Cargo.lock"), "\u{f023}");
         assert_eq!(file("notes"), "\u{f15b}");
+    }
+
+    #[test]
+    fn icons_have_a_colour_for_the_language() {
+        assert_ne!(file_color("main.rs"), file_color("main.py"));
+        assert_eq!(file_color("a.toml"), file_color("b.yml"));
+        assert_eq!(file_color("notes"), Color::Reset);
     }
 
     #[test]
