@@ -2,14 +2,17 @@ mod config;
 mod create;
 mod icons;
 mod probe;
+mod tea;
 mod disk;
 mod draw;
 mod git;
 mod highlight;
 mod keys;
 mod lsp;
+mod menu;
 mod overlay;
 mod recent;
+mod read;
 mod recovery;
 mod session;
 mod start;
@@ -20,19 +23,7 @@ use overlay::{Completions, Overlay};
 use zein_core::{Buffer, fuzzy};
 use zein_lsp::{CompletionItem, Event as LspEvent, SyncKind};
 use zein_syntax::{Lang, lang_for_path};
-use ratatui::{
-    DefaultTerminal,
-    backend::CrosstermBackend,
-    crossterm::{
-        execute,
-        terminal::{Clear, ClearType},
-        event::{
-            self, DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste, EnableFocusChange, EnableMouseCapture,
-            Event, KeyboardEnhancementFlags, MouseEventKind, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
-        },
-    },
-    layout::Rect,
-};
+use draw::Rect;
 use std::{
     collections::{HashMap, VecDeque},
     fs, io,
@@ -137,6 +128,7 @@ struct App {
     sel: usize,
     sidebar: bool,
     side_width: u16,
+    slide: Option<(Instant, u16)>,
     side_drag: bool, // the mouse drags the border of the sidebar
     body: Rect,      // the area of the sidebar and the editor in the last frame
     focus: Focus,
@@ -151,6 +143,7 @@ struct App {
     restoring: bool,
     next_backup: Instant,
     quit: bool,
+    copy: bool,
     clip: String, // internal clipboard. The system clipboard is the fallback for paste only.
     plugins: zein_plugin::Host,
     panes: Vec<Pane>,
@@ -172,13 +165,8 @@ struct App {
     find_regex: bool, // Find uses regular expressions
     switch_to: Option<PathBuf>, // quit, and open this folder as the project
     start: Option<start::Start>, // the start menu, while it shows
-    start_rows: Vec<(u16, start::Hit)>, // where its rows are, for the mouse
-    // Layout of the last frame. The mouse handler uses it.
-    tab_hits: Vec<(u16, u16)>,
-    top_hits: Vec<(u16, u16, keys::Cmd)>, // the buttons of the top bar
-    run_request: Option<(String, Vec<String>)>,
+    run_request: Option<(String, Vec<String>, bool)>, // program, arguments, wait for Enter at the end
     target: Option<icons::RunTarget>, // what the run button starts
-    hover: (u16, u16),                // where the mouse is
     branch: String, // the Git branch, or empty
     terminal_bg: Option<(u8, u8, u8)>, // the background of the terminal, if it told us
     side_area: Rect,
@@ -196,6 +184,7 @@ impl App {
             sel: 0,
             sidebar: cfg.sidebar,
             side_width: cfg.sidebar_width,
+            slide: None,
             side_drag: false,
             body: Rect::default(),
             focus: Focus::Editor,
@@ -211,6 +200,7 @@ impl App {
             next_backup: Instant::now(),
             quit: false,
             clip: String::new(),
+            copy: false,
             plugins: zein_plugin::Host::new(),
             panes: vec![Pane { id: 0, doc: 0, sx: 0, sy: 0 }],
             pane: 0,
@@ -231,12 +221,8 @@ impl App {
             find_regex: false,
             switch_to: None,
             start: None,
-            start_rows: vec![],
-            tab_hits: vec![],
-            top_hits: vec![],
             run_request: None,
             target: None,
-            hover: (u16::MAX, u16::MAX),
             branch: String::new(),
             terminal_bg: None,
             side_area: Rect::default(),
@@ -720,7 +706,7 @@ impl App {
     fn wait(&self) -> Option<Duration> {
         let d = &self.docs[self.active];
         let hl_pending = d.hl_sent.is_some() && d.hl_sent != d.hl_done && d.lang().is_some();
-        if hl_pending || matches!(&self.overlay, Some(Overlay::Search(sb)) if sb.running()) {
+        if self.slide.is_some() || hl_pending || matches!(&self.overlay, Some(Overlay::Search(sb)) if sb.running()) {
             return Some(Duration::from_millis(10));
         }
         let sync_pending = d.lsp_opened && d.lsp_sent != Some(d.buf.version());
@@ -742,83 +728,10 @@ fn lsp_path(d: &Doc) -> Option<PathBuf> {
     fs::canonicalize(p).or_else(|_| std::path::absolute(p)).ok()
 }
 
-fn run(term: &mut DefaultTerminal, app: &mut App) -> io::Result<()> {
-    // The first frame comes before git, the language server and the highlighter start.
-    term.draw(|f| app.draw(f))?;
-    if app.terminal_bg.is_none()
-        && let Some(bg) = probe::background()
-    {
-        // The terminal told its colour: draw again with the tint.
-        app.terminal_bg = Some(bg);
-        app.cfg.theme = app.cfg.theme.clone().tinted(Some(bg));
-        term.draw(|f| app.draw(f))?;
-    }
-    if enhanced_keyboard() {
-        app.keyboard_enhanced = execute!(io::stdout(), PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)).is_ok();
-    }
-    app.disk = Some(disk::Worker::start(&app.root));
-    app.disk_pending += 1;
-    app.load_plugins();
-    while !app.quit {
-        app.tick();
-        term.draw(|f| app.draw(f))?;
-        loop {
-            // While the worker is busy, wake up often to show its result.
-            if let Some(w) = app.wait()
-                && !event::poll(w)?
-            {
-                break;
-            }
-            match event::read()? {
-                Event::Mouse(m) if m.kind == MouseEventKind::Moved => {
-                    // Redraw only if the mouse moved onto something else.
-                    if app.on_hover(m) {
-                        break;
-                    }
-                    continue;
-                }
-                Event::Key(k) => app.on_key(k),
-                Event::Paste(text) => app.paste(&text),
-                Event::Mouse(m) => app.on_mouse(m),
-                Event::FocusGained => app.check_on_focus(),
-                _ => {}
-            }
-            break;
-        }
-        if let Some((program, args)) = app.run_request.take() {
-            run_outside(term, app, &program, &args)?;
-        }
-    }
-    Ok(())
-}
-
-/// Leave the editor, run a program in the real terminal, and come back when the user presses Enter.
-fn run_outside(term: &mut DefaultTerminal, app: &mut App, program: &str, args: &[String]) -> io::Result<()> {
-    let _ = execute!(io::stdout(), DisableMouseCapture, DisableBracketedPaste, DisableFocusChange);
-    if app.keyboard_enhanced {
-        let _ = execute!(io::stdout(), PopKeyboardEnhancementFlags);
-    }
-    ratatui::restore();
-    println!("$ {program} {}\n", args.join(" "));
-    let status = std::process::Command::new(program).args(args).current_dir(&app.root).status();
-    match status {
-        Ok(s) => println!("\n[{s}] Press Enter to go back to Zein."),
-        Err(e) => println!("\nCannot start {program}: {e}. Press Enter to go back to Zein."),
-    }
-    let _ = io::stdin().read_line(&mut String::new());
-    *term = ratatui::init();
-    execute!(io::stdout(), EnableMouseCapture, EnableBracketedPaste, EnableFocusChange)?;
-    if app.keyboard_enhanced {
-        let _ = execute!(io::stdout(), PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES));
-    }
-    term.clear()
-}
-
 fn enhanced_keyboard() -> bool {
     let term = std::env::var("TERM").unwrap_or_default();
     let program = std::env::var("TERM_PROGRAM").unwrap_or_default();
-    // Crossterm's probe can wait two seconds while it owns the input lock.
-    // Use known terminal identifiers so unsupported terminals can take input at once.
+    // Some terminals send Ctrl+H for Backspace until they report keyboard support.
     cfg!(unix) && !term.starts_with("tmux") && !term.starts_with("screen") && term != "dumb"
         && std::env::var_os("TMUX").is_none_or(|v| v.is_empty())
         && std::env::var_os("STY").is_none_or(|v| v.is_empty())
@@ -836,18 +749,16 @@ fn main() -> io::Result<()> {
             std::process::exit(1);
         }
     }
-    let mut term = ratatui::init();
-    execute!(io::stdout(), EnableMouseCapture, EnableBracketedPaste, EnableFocusChange)?;
     // One round for each project. The menu can switch to another folder, and then the next round starts.
     let mut from_menu = false;
-    let result = loop {
+    loop {
         let (cfg, warnings) = Config::load();
         let cwd = std::env::current_dir().unwrap_or_default();
         // Without file names, the editor shows the start menu for this folder.
         let remember = files.is_empty();
         let mut app = App::new(std::mem::take(&mut files), cfg);
-        // After the first round the answer is known. In the first round `run` asks after the first frame.
-        app.terminal_bg = probe::cached();
+        app.terminal_bg = std::env::var("ZEIN_BG").ok().and_then(|v| probe::parse_hex(&v));
+        app.keyboard_enhanced = enhanced_keyboard();
         app.cfg.theme = app.cfg.theme.clone().tinted(app.terminal_bg);
         let had_session = remember && session::Session::load(&cwd).is_some();
         if remember && from_menu {
@@ -872,10 +783,7 @@ fn main() -> io::Result<()> {
         if let Some(w) = warnings.first() {
             app.msg = w.clone();
         }
-        let res = run(&mut term, &mut app);
-        if app.keyboard_enhanced {
-            let _ = execute!(io::stdout(), PopKeyboardEnhancementFlags);
-        }
+        let res = tea::run(&mut app);
         // A folder is a recent project if the user opened a file in it.
         if app.docs.iter().any(|d| d.buf.path.is_some()) {
             let mut list = recent::load();
@@ -894,15 +802,8 @@ fn main() -> io::Result<()> {
         match switch {
             Some(dir) if res.is_ok() && std::env::set_current_dir(&dir).is_ok() => {
                 from_menu = true;
-                // A new screen for the new project. `Terminal::clear` asks the terminal where the
-                // cursor is and waits for the answer, so this clears with a plain code instead.
-                let _ = execute!(io::stdout(), Clear(ClearType::All));
-                term = DefaultTerminal::new(CrosstermBackend::new(io::stdout()))?;
             }
             _ => break res,
         }
-    };
-    let _ = execute!(io::stdout(), DisableMouseCapture, DisableBracketedPaste, DisableFocusChange);
-    ratatui::restore();
-    result
+    }
 }

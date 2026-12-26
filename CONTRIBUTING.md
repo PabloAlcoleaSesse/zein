@@ -4,7 +4,7 @@ Thank you for your help. This file tells you how to build, test and send a chang
 
 ## Build and run
 
-You need Rust 1.90 or newer.
+You need Rust 1.90 or newer, Go 1.26 or newer, and a C compiler. Keep cgo enabled.
 
 ```sh
 cargo build --release
@@ -17,15 +17,17 @@ Run these checks before you open a pull request:
 
 1. `cargo clippy --workspace --all-targets -- -D warnings`
 2. `cargo test`
-3. `cargo build --release`
-4. `python3 -I scripts/e2e.py "$PWD/target/release/zein"`
+3. `go test -C crates/tui ./...`
+4. `cargo build --release`
+5. `python3 -I scripts/e2e.py "$PWD/target/release/zein"`
 
-Use the absolute path to the binary in step 4. Do not run `cargo` while the e2e script runs.
+Use the absolute path to the binary in step 5. Do not run `cargo` while the e2e script runs.
 The script needs Python 3 and a Unix system.
 
 ## Format the code
 
 - Run `cargo fmt -p <crate>` for `zein-core`, `zein-syntax`, `zein-lsp` and `zein-plugin`.
+- Run `gofmt -w crates/tui/*.go` for the Bubble Tea interface.
 - Do not run `cargo fmt` on `zein-tui`. It has long lines on purpose.
 
 ## Rules for a change

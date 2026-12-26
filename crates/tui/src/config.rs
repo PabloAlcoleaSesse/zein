@@ -4,11 +4,21 @@
 //! It uses a small part of TOML: `key = value` lines, `[section]` headers and `#` comments.
 //! A value is a string, an integer, `true`, `false` or a list of strings.
 
-use ratatui::style::Color;
+use serde::Serialize;
 use std::{collections::HashMap, path::PathBuf};
 use zein_syntax::Class;
 
-#[derive(Clone)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize)]
+#[serde(untagged)]
+pub enum Color {
+    #[default]
+    Reset,
+    Indexed(u8),
+    Rgb(u8, u8, u8),
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "PascalCase")]
 pub struct Theme {
     pub name: &'static str,
     pub gutter: Color,
@@ -32,6 +42,7 @@ pub struct Theme {
     pub git_added: Color,
     pub git_modified: Color,
     pub git_deleted: Color,
+    #[serde(skip)]
     syntax: HashMap<Class, Color>,
 }
 
@@ -78,7 +89,7 @@ impl Theme {
         let Some(bg) = background.filter(|_| matches!(self.name, "terminal" | "mono")) else { return self };
         let color = |(r, g, b)| Color::Rgb(r, g, b);
         let chrome = color(probe::chrome(bg));
-        (self.side_bg, self.bar_bg, self.status_bg) = (chrome, chrome, chrome);
+        (self.side_bg, self.bar_bg, self.status_bg) = (color(probe::sidebar(bg)), chrome, chrome);
         self.line = color(probe::line(bg));
         // The active tab joins the editor: it keeps the background of the terminal.
         (self.tab_active_bg, self.tab_active_fg) = (Color::Reset, self.accent);
@@ -130,42 +141,42 @@ impl Theme {
     /// Only the 16 colours of the terminal palette. The theme of the terminal shows through.
     fn terminal() -> Theme {
         let syntax = [
-            (Class::Keyword, Color::Magenta),
-            (Class::String, Color::Green),
-            (Class::Escape, Color::Cyan),
-            (Class::Comment, Color::DarkGray),
-            (Class::Function, Color::Blue),
-            (Class::Type, Color::Yellow),
-            (Class::Number, Color::Yellow),
-            (Class::Constant, Color::Yellow),
-            (Class::Operator, Color::Cyan),
-            (Class::Property, Color::Red),
-            (Class::Attribute, Color::Yellow),
-            (Class::Tag, Color::Red),
-            (Class::Heading, Color::Red),
-            (Class::Link, Color::Blue),
+            (Class::Keyword, Color::Indexed(5)),
+            (Class::String, Color::Indexed(2)),
+            (Class::Escape, Color::Indexed(6)),
+            (Class::Comment, Color::Indexed(8)),
+            (Class::Function, Color::Indexed(4)),
+            (Class::Type, Color::Indexed(3)),
+            (Class::Number, Color::Indexed(3)),
+            (Class::Constant, Color::Indexed(3)),
+            (Class::Operator, Color::Indexed(6)),
+            (Class::Property, Color::Indexed(1)),
+            (Class::Attribute, Color::Indexed(3)),
+            (Class::Tag, Color::Indexed(1)),
+            (Class::Heading, Color::Indexed(1)),
+            (Class::Link, Color::Indexed(4)),
         ];
         Theme {
             name: "terminal",
-            gutter: Color::DarkGray,
-            selection: Color::DarkGray,
-            accent: Color::Cyan,
+            gutter: Color::Indexed(8),
+            selection: Color::Indexed(8),
+            accent: Color::Indexed(6),
             popup_bg: Color::Reset,
             bar_bg: Color::Reset,
             bg: Color::Reset,
             fg: Color::Reset,
             side_bg: Color::Reset,
-            tab_active_fg: Color::Black,
-            tab_active_bg: Color::Cyan,
+            tab_active_fg: Color::Indexed(0),
+            tab_active_bg: Color::Indexed(6),
             status_fg: Color::Reset,
             status_bg: Color::Reset,
             line: Color::Reset,
-            dir: Color::Blue,
-            error: Color::Red,
-            warning: Color::Yellow,
-            git_added: Color::Green,
-            git_modified: Color::Yellow,
-            git_deleted: Color::Red,
+            dir: Color::Indexed(4),
+            error: Color::Indexed(1),
+            warning: Color::Indexed(3),
+            git_added: Color::Indexed(2),
+            git_modified: Color::Indexed(3),
+            git_deleted: Color::Indexed(1),
             syntax: syntax.into_iter().collect(),
         }
     }
@@ -196,7 +207,7 @@ impl Theme {
             bar_bg: rgb(0x21252b),
             bg: rgb(0x282c34),
             fg: rgb(0xabb2bf),
-            side_bg: rgb(0x21252b),
+            side_bg: rgb(0x1b1f24),
             tab_active_fg: rgb(0xe6e9ef),
             tab_active_bg: rgb(0x282c34),
             status_fg: rgb(0xabb2bf),
@@ -271,6 +282,8 @@ pub struct Config {
     pub sidebar_right: bool,
     /// Nerd Font icons in the sidebar and the top bar.
     pub icons: bool,
+    /// A rounded frame around the sidebar and the editor.
+    pub frame: bool,
     /// The name in the greeting of the start menu.
     pub name: Option<String>,
     pub sidebar_width: u16,
@@ -309,6 +322,7 @@ impl Config {
             sidebar: true,
             sidebar_right: false,
             icons: true,
+            frame: false,
             name: None,
             sidebar_width: 28,
             auto_pairs: true,
@@ -358,6 +372,7 @@ impl Config {
             "use_tabs" => self.use_tabs = parse_bool(value)?,
             "sidebar" => self.sidebar = parse_bool(value)?,
             "icons" => self.icons = parse_bool(value)?,
+            "frame" => self.frame = parse_bool(value)?,
             "name" => self.name = Some(parse_string(value).ok_or("name is a string")?),
             "sidebar_side" => match parse_string(value).as_deref() {
                 Some("left") => self.sidebar_right = false,
@@ -500,6 +515,13 @@ mod tests {
         assert_eq!(Config::parse("").0.name, None);
         assert_eq!(Config::parse("name = \"Ana\"").0.name.as_deref(), Some("Ana"));
         assert_eq!(Config::parse("name = 5").1.len(), 1);
+    }
+
+    #[test]
+    fn the_frame_is_off_until_the_config_turns_it_on() {
+        assert!(!Config::parse("").0.frame);
+        assert!(Config::parse("frame = true").0.frame);
+        assert_eq!(Config::parse("frame = 3").1.len(), 1);
     }
 
     #[test]

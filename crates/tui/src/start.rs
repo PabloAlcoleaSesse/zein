@@ -4,16 +4,10 @@
 //! The user types to search, or types a path or a new file name.
 
 use super::{App, Focus, create, recent, session::Session};
-use ratatui::{
-    Frame,
-    crossterm::event::{KeyCode, KeyEvent, KeyModifiers},
-    layout::{Position, Rect},
-    style::{Color, Modifier, Style},
-    text::{Line, Span},
-    widgets::Paragraph,
-};
+use super::{config::Color, draw::Rect};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
-use unicode_width::UnicodeWidthStr;
 use zein_core::fuzzy;
 
 pub(super) enum Target {
@@ -348,110 +342,51 @@ impl App {
         })
     }
 
-    pub(super) fn draw_start(&mut self, f: &mut Frame) {
-        let area = f.area();
-        let Some(start) = &self.start else { return };
-        let t = &self.cfg.theme;
-        let (dim, bold) = (Style::new().fg(t.gutter), Style::new().add_modifier(Modifier::BOLD));
+    pub(super) fn menu(&self, area: Rect) -> Value {
+        let start = self.start.as_ref().unwrap();
         let (hour, weekday, day, month) = local_time();
         let greeting = match &start.name {
             Some(name) => format!("{}, {name}", greeting(hour)),
             None => greeting(hour).to_string(),
         };
-        let query = if start.query.is_empty() {
-            Span::styled("Search, or type a path or a new file name", dim)
-        } else {
-            Span::raw(start.query.clone())
-        };
-        let head = vec![
-            Line::styled(format!("  {greeting}"), bold),
-            Line::styled(format!("  {}  ·  {}", date_text(weekday, day, month), short(&start.dir, std::env::var_os("HOME").map(PathBuf::from).as_deref())), dim),
-            Line::raw(""),
-            Line::from(vec![Span::styled("▏ ", Style::new().fg(t.accent)), query]),
-            Line::raw(""),
-        ];
-        let top = head.len() as u16;
-        // The widest row decides the width of the block. Leave room for the Git mark.
-        let hits = start.hits();
-        let widest = hits
-            .iter()
-            .map(|h| match h {
-                Hit::Item(i) => 2 + start.items[*i].label.width() + if start.items[*i].detail.is_empty() { 0 } else { 2 + start.items[*i].detail.width() },
-                Hit::Create => 11 + start.query.trim().width(),
-            })
-            .max()
-            .unwrap_or(0);
-        let width = (widest + 8).clamp(56, 90).min(area.width.saturating_sub(4) as usize);
-        let mut list: Vec<Line> = vec![];
-        let mut rows: Vec<(usize, Hit)> = vec![]; // list line, row
-        let mut section = None;
-        for (n, hit) in hits.into_iter().enumerate() {
-            let (name, kind) = match hit {
-                Hit::Item(i) if !start.items[i].in_folder => ("Recent", 0),
-                Hit::Item(_) => ("In this folder", 1),
-                Hit::Create => ("Create", 2),
+        let dir = short(&start.dir, std::env::var_os("HOME").map(PathBuf::from).as_deref());
+        let mut section = "";
+        let mut rows = vec![];
+        let mut selected = 0;
+        for (index, hit) in start.hits().into_iter().enumerate() {
+            let group = match hit {
+                Hit::Item(i) if !start.items[i].in_folder => "Recent",
+                Hit::Item(_) => "In this folder",
+                Hit::Create => "Create",
             };
-            if section != Some(kind) {
-                if section.is_some() {
-                    list.push(Line::raw(""));
-                }
-                list.push(Line::styled(format!("  {name}"), dim));
-                section = Some(kind);
+            if group != section {
+                section = group;
+                rows.push((None, section));
             }
-            let selected = n == start.sel;
-            let label_style = if selected { bold } else { Style::new() };
-            let mut spans = vec![Span::styled(if selected { "› " } else { "  " }, bold)];
+            if index == start.sel { selected = rows.len(); }
+            rows.push((Some((index, hit)), ""));
+        }
+        // Keep the search field in place when the query changes the number of results.
+        let block = centred(area, 76, start.items.len().saturating_add(9).min(u16::MAX as usize) as u16);
+        let room = block.height.saturating_sub(5) as usize;
+        let offset = (selected + 1).saturating_sub(room);
+        let rows: Vec<_> = rows.into_iter().skip(offset).take(room).map(|(entry, title)| {
+            let Some((index, hit)) = entry else { return json!({"title":title}) };
             match hit {
+                Hit::Create => json!({"index":index, "label":format!("New file {}", start.query.trim())}),
                 Hit::Item(i) => {
                     let item = &start.items[i];
-                    let style = if matches!(item.target, Target::Dir(_)) { label_style.fg(t.dir) } else { label_style };
-                    spans.push(Span::styled(item.label.clone(), style));
-                    if !item.detail.is_empty() {
-                        spans.push(Span::styled(format!("  {}", item.detail), dim));
-                    }
-                    let used = 2 + item.label.width() + if item.detail.is_empty() { 0 } else { 2 + item.detail.width() };
-                    let path = match &item.target {
-                        Target::File(p) | Target::Dir(p) => Some(p.as_path()),
-                        Target::Session | Target::Tutorial | Target::Project(_) => None,
+                    let mark = match &item.target {
+                        Target::File(p) | Target::Dir(p) => self.git_mark(p),
+                        _ => None,
                     };
-                    if let Some((symbol, color)) = path.and_then(|p| self.git_mark(p)) {
-                        spans.push(Span::raw(" ".repeat(width.saturating_sub(used + 1))));
-                        spans.push(Span::styled(symbol.to_string(), Style::new().fg(color)));
-                    }
+                    json!({"index":index,"label":item.label,"detail":item.detail,"folder":matches!(item.target,Target::Dir(_)),
+                           "mark":mark.map(|(c,_)| c),"color":mark.map(|(_,c)| c)})
                 }
-                Hit::Create => spans.push(Span::styled(format!("New file {}", start.query.trim()), label_style)),
             }
-            rows.push((list.len(), hit));
-            list.push(Line::from(spans));
-        }
-        // The block sits in the upper part of the screen. The last row is for the keys.
-        let room_total = area.height.saturating_sub(1);
-        let block = centred(Rect::new(area.x, area.y, area.width, room_total), width as u16, top + list.len() as u16);
-        let room = block.height.saturating_sub(top) as usize;
-        let sel_line = rows.get(start.sel).map_or(0, |r| r.0);
-        let offset = (sel_line + 1).saturating_sub(room);
-        f.render_widget(Paragraph::new(head), Rect::new(block.x, block.y, block.width, top.min(block.height)));
-        let list_area = Rect::new(block.x, block.y + top.min(block.height), block.width, room as u16);
-        f.render_widget(Paragraph::new(list).scroll((offset as u16, 0)), list_area);
-        let keys = [("↑↓", "move"), ("→", "into"), ("←", "back"), ("enter", "open"), ("esc", "editor"), ("^K", "commands"), ("^Q", "quit")];
-        let mut hint: Vec<Span> = vec![];
-        for (i, (key, what)) in keys.iter().enumerate() {
-            if i > 0 {
-                hint.push(Span::raw("   "));
-            }
-            hint.push(Span::styled(*key, bold));
-            hint.push(Span::styled(format!(" {what}"), dim));
-        }
-        let hint_width: usize = keys.iter().map(|(k, w)| k.width() + 1 + w.width()).sum::<usize>() + 3 * (keys.len() - 1);
-        let hx = area.x + (area.width.saturating_sub(hint_width as u16)) / 2;
-        f.render_widget(Paragraph::new(Line::from(hint)), Rect::new(hx, area.bottom().saturating_sub(1), area.width.saturating_sub(hx - area.x), 1));
-        f.set_cursor_position(Position::new(block.x + 2 + start.query.width() as u16, block.y + 3));
-        // Where the rows are, for the mouse.
-        self.start_rows = rows
-            .into_iter()
-            .filter(|(line, _)| *line >= offset && *line - offset < room)
-            .map(|(line, hit)| (list_area.y + (line - offset) as u16, hit))
-            .collect();
+        }).collect();
+        json!({"area":block, "greeting":greeting,"detail":format!("{}  ·  {dir}", date_text(weekday, day, month)),
+               "query":start.query, "rows":rows, "selected":start.sel})
     }
 }
 

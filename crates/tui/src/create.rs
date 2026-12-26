@@ -1,4 +1,4 @@
-//! New files and folders, made from the sidebar or from the command palette.
+//! New files and folders, made from the sidebar or from the command palette. Delete files and folders.
 
 use super::{App, Focus, Node, list_dir, overlay::Overlay};
 use std::{
@@ -41,6 +41,11 @@ pub(super) fn create(path: &Path, folder: bool) -> io::Result<()> {
     fs::OpenOptions::new().write(true).create_new(true).open(path).map(drop)
 }
 
+/// Delete a file, or a folder with all that it holds.
+pub(super) fn remove(path: &Path) -> io::Result<()> {
+    if path.is_dir() { fs::remove_dir_all(path) } else { fs::remove_file(path) }
+}
+
 fn expand(dir: &Path, depth: usize, open: &HashSet<PathBuf>, out: &mut Vec<Node>) {
     for mut node in list_dir(dir, depth) {
         node.open = node.dir && open.contains(&node.path);
@@ -75,6 +80,23 @@ impl App {
         expand(&self.root, 0, &open, &mut tree);
         self.tree = tree;
         self.sel = self.tree.iter().position(|n| n.path == show).unwrap_or(0);
+    }
+
+    /// Delete a file or a folder of the sidebar. The tabs of the deleted files close.
+    pub(super) fn delete_entry(&mut self, path: PathBuf) {
+        if let Err(e) = remove(&path) {
+            self.msg = format!("Cannot delete it: {e}");
+            return;
+        }
+        for i in (0..self.docs.len()).rev() {
+            if self.docs[i].buf.path.as_deref().is_some_and(|p| p.starts_with(&path)) {
+                self.close_tab(i, true);
+            }
+        }
+        self.git_stale = true;
+        let parent = path.parent().map_or(self.root.clone(), Path::to_path_buf);
+        self.reload_tree(&parent);
+        self.msg = "Deleted.".into();
     }
 
     /// Make the entry that the name bar describes. On a problem, keep the bar open and say why.
@@ -131,6 +153,21 @@ mod tests {
         create(&path, false).unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"");
         assert!(create(&path, false).is_err()); // never overwrite
+    }
+
+    #[test]
+    fn remove_deletes_a_file_or_a_folder_with_its_content() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.txt");
+        fs::write(&file, "x").unwrap();
+        remove(&file).unwrap();
+        assert!(!file.exists());
+        let folder = dir.path().join("x/y");
+        create(&folder, true).unwrap();
+        fs::write(folder.join("b.txt"), "x").unwrap();
+        remove(&dir.path().join("x")).unwrap();
+        assert!(!dir.path().join("x").exists());
+        assert!(remove(&file).is_err());
     }
 
     #[test]

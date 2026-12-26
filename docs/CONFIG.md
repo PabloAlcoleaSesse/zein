@@ -1,5 +1,12 @@
 # Config file
 
+Click the gear in the toolbar or choose **Settings** from the command palette.
+Click a row or press Enter to change its value for this session.
+Press Esc to close the pane.
+
+To keep a change for future sessions, choose **Edit config.toml**.
+Edit the file and press `Ctrl+S`. Zein reads the file at the next start.
+
 The file is `~/.config/zein/config.toml`. If `XDG_CONFIG_HOME` is set, it is `$XDG_CONFIG_HOME/zein/config.toml`. Without the file, the editor uses the defaults. A bad line gives a message in the status bar at start. The editor ignores that line.
 
 The editor reads a small part of TOML: `key = value` lines, `[section]` headers and `#` comments. A value is a string in quotes, a number, `true`, `false` or a list of strings.
@@ -10,7 +17,8 @@ use_tabs = false      # true: Tab inserts a tab char
 name = "Ana"         # the name in the greeting of the start menu (default: your system user name)
 sidebar = true        # show the sidebar at start
 sidebar_side = "left" # "left" or "right"
-icons = true          # Nerd Font icons in the sidebar and the top bar. Set false without a Nerd Font
+icons = true          # Set this to false if your terminal cannot show Nerd Font icons.
+frame = false         # Draw separate frames around the sidebar and the editor in windows with 16 rows or more.
 sidebar_width = 28    # 10 to 80 columns. Drag the border or press Alt+. and Alt+, to change it
 auto_pairs = true     # add the closing bracket or quote
 theme = "terminal"    # terminal, zein-dark, zein-light or mono

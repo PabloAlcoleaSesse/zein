@@ -24,12 +24,15 @@ def run(path):
             if not d: return got
             got += d
             timeout = 0.02
-    # first frame
+    # The terminal setup sequence can exceed 100 bytes before the first frame.
+    marker = b"Search, or type a path" if path is None else b"hello" if path == small else b"compute"
     first = b""
-    while b"\x1b" not in first or len(first) < 100:
+    while marker not in first:
         r, _, _ = select.select([fd], [], [], 5)
-        if not r: break
-        first += os.read(fd, 65536)
+        if not r: raise TimeoutError("The editor did not draw the first frame.")
+        chunk = os.read(fd, 65536)
+        if not chunk: raise EOFError("The editor closed before the first frame.")
+        first += chunk
     start = time.perf_counter() - t0
     drain(0.3)
     lat = []

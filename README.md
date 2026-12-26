@@ -13,8 +13,9 @@ Status: first usable version. It is good for daily editing. Read "Known limits" 
 - A terminal with true colour. The default theme `terminal` also works with 16 colours.
 - Optional: a [Nerd Font](https://www.nerdfonts.com/) for the icons. Set `icons = false` in the config file to turn them off.
 - A terminal that supports the OSC 52 code for the system clipboard. See "Clipboard".
-- macOS or Linux. Windows is not tested.
-- To build: the latest stable Rust (1.90 or newer) and a C compiler. The grammars and Lua are compiled from C.
+- macOS or Linux. Windows is not supported, because the editor uses Unix sockets.
+- To build Zein, use Rust 1.90 or newer, Go 1.26 or newer, and a C compiler. Keep cgo enabled.
+  Cargo builds the Bubble Tea interface and links it into `zein`. You do not need Go to run the binary.
 
 ## Install
 
@@ -26,7 +27,7 @@ cargo install --git https://github.com/PabloAlcoleaSesse/zein zein-tui --locked
 
 This builds the package `zein-tui` and installs the command `zein`.
 
-Or install from a local clone. The script `scripts/install.sh` removes the old `zein-tui` and runs `cargo install --path crates/tui --locked`. It does not download anything.
+Or install from a local clone. The script `scripts/install.sh` removes the old `zein-tui` and runs `cargo install --path crates/tui --locked`. It installs the folder where it is, and it prints the branch. Use `scripts/install.sh <branch or commit>` to install another version. The first build downloads the Rust crates and Go modules.
 
 ```sh
 git clone https://github.com/PabloAlcoleaSesse/zein
@@ -76,6 +77,9 @@ Press `Ctrl+K` (or `F1`) to open the command palette. Type a part of a command n
 | Ctrl+G | Go to line |
 | F12 | Go to definition (language server) |
 | F2 | Show information about the code under the cursor |
+| F5 | Run the file or project |
+| Shift+F5 | Choose the run target (a list under the run button) |
+| Alt+M | Read the Markdown file with [leaf](https://leaf.dipxsy.app). Save the file first |
 | Ctrl+Space | Complete the word |
 | F8 | Go to the next problem |
 | Ctrl+O | Split the editor (up to four panes side by side) |
@@ -95,7 +99,15 @@ With regular expressions on, Find and replace use the [regex syntax](https://doc
 
 In the sidebar: Up and Down move, Enter opens a file or folder, Esc returns to the editor.
 
-Mouse: click to place the cursor, drag to select, use the wheel to scroll, click a tab to switch, click `✕` to close, click a pane to focus it.
+Click to place the cursor. Drag to select text. Use the wheel to scroll the pane under the pointer. To stop the scroll, press a key.
+
+- Click a tab to switch files. Click `✕` to close the active tab. Click `+` to open a new tab.
+- Right-click a tab, a file in the sidebar, or the text to open a menu of actions.
+- Click `▶` to run. Click the name of the run target, or the small arrow next to it, to choose another target.
+- In a Markdown file, click `Read` in the path row to read the file with `leaf`. Press `q` in `leaf` to come back to the editor.
+- Click a result to run a command or open a file. Click outside the list to close it.
+- Click the file path to open the file list. Click the line number in the status bar to go to a line.
+- If the window has fewer than 52 columns, the editor hides the sidebar. Press `Ctrl+E` to use it.
 
 Some commands have no key. Find them in the palette: New folder, Switch theme, Open the tutorial, Close the pane.
 
@@ -121,18 +133,20 @@ Copy and cut send the text to the system clipboard with the OSC 52 terminal code
 
 ## Speed
 
-Measured with the release binary in a pseudo-terminal. Run `python3 scripts/bench_tui.py target/release/zein` and `cargo run --release -p zein-core --example bench` to repeat it.
+The interface times come from 8 runs of the script on macOS with Apple silicon in a 160 × 50 pseudo-terminal. The times change from run to run, so the table shows a range.
+Use `python3 scripts/bench_tui.py "$PWD/target/release/zein"` to test the interface.
+Use `cargo run --release -p zein-core --example bench` to test the text engine.
 
 | What | Time |
 | --- | --- |
-| First frame | 4 ms (small file), 20 ms (4 MB file) |
-| Key press to screen | about 1 ms |
+| First visible text | 15 ms at best, 30 ms typical (small file and 4 MB file) |
+| Key press to screen output | 1.5 to 2.5 ms typical (small file and 4 MB file) |
 | Open a 100 MB file (core only) | 55 ms |
 | Find, no match, in 100 MB | 21 ms |
 | Find with a regular expression, no match, in 100 MB | about 700 ms |
 | Colour 100 KB of Rust (worker thread) | 13 ms |
 
-The release binary is about 10 MB. It contains the grammars and the Lua engine.
+The release binary contains the Bubble Tea interface, the grammars and the Lua engine.
 
 ## Known limits
 
@@ -141,7 +155,7 @@ The release binary is about 10 MB. It contains the grammars and the Lua engine.
 - Language servers that require full sync get the whole text on each update.
 - Recovery cannot include edits after the last recovery write. A recovered tab asks before it overwrites an existing file.
 - Plugins are trusted code. They can use `io` and `os`.
-- The editor is tested on macOS and Linux x86_64. Windows remains untested.
+- The editor is tested on macOS and Linux x86_64. Windows is not supported.
 
 ## Layout
 
@@ -149,19 +163,20 @@ The release binary is about 10 MB. It contains the grammars and the Lua engine.
 - `crates/syntax`: tree-sitter colours
 - `crates/lsp`: language server client
 - `crates/plugin`: Lua plugin host
-- `crates/tui`: the editor window (`ratatui`), binary `zein`
+- `crates/tui` contains the Bubble Tea model and view in Go. Rust handles editor commands and sends the visible rows through a local socket.
 - `scripts/`: end-to-end checks and speed checks
 - `docs/`: config, plugins and roadmap
 
 ## Test
 
 ```sh
-cargo test                                   # unit tests
+go test -C crates/tui ./...                  # Bubble Tea tests
+cargo test                                   # Rust tests
 cargo build --release
 python3 -I scripts/e2e.py "$PWD/target/release/zein"    # runs the real editor in a pseudo-terminal
 ```
 
-The end-to-end script needs `python3` and `git`. It also checks the language server if `go` and `gopls` are installed.
+The end-to-end script needs `python3` and `git`. If you installed `gopls`, the script also checks the language server.
 
 ## More
 
