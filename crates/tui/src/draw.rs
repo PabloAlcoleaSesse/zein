@@ -129,9 +129,9 @@ impl App {
         }
         let pad = u16::from(h >= ROOMY);
         let top = if h >= 9 { 3 } else { 2 } + 3 * pad;
-        // The frame needs the blank row above the tabs. It takes one column on each side and the row above the status bar.
+        self.body = Rect::new(0, 2 + 3 * pad, w, h.saturating_sub(3 + 3 * pad));
+        // The frame goes around the editor column and uses the blank row above the tabs. Its left edge is the line between the files and the code.
         let frame = u16::from(self.cfg.frame && pad > 0);
-        self.body = Rect::new(frame, 2 + 3 * pad, w.saturating_sub(2 * frame), h.saturating_sub(3 + 3 * pad + frame));
         let show = self.sidebar && (w >= COMPACT || self.focus == Focus::Sidebar);
         let target = if show { clamp_sidebar(self.side_width, w) } else { 0 };
         let mut width = target;
@@ -141,13 +141,14 @@ impl App {
             if width == target { self.slide = None; }
         }
         let (side, column) = split_body(self.body, width > 1, self.cfg.sidebar_right, width);
+        let column = Rect::new(column.x + frame, column.y, column.width.saturating_sub(2 * frame), column.height.saturating_sub(frame));
         let right = self.cfg.sidebar_right;
         self.side_area = Rect::new(side.x + u16::from(right && side.width > 0), side.y, side.width.saturating_sub(1), side.height);
         let rows = side.height as usize;
         self.side_off = self.side_off.min(self.sel).max((self.sel + 1).saturating_sub(rows));
         let n = self.panes.len() as u16;
         let space = column.width.saturating_sub(n - 1);
-        let height = h.saturating_sub(top + 1);
+        let height = h.saturating_sub(top + 1 + frame);
         self.pane_rects = (0..n).map(|i| {
             let at = |k| (u32::from(space) * u32::from(k) / u32::from(n)) as u16;
             Rect::new(column.x + at(i) + i, top, at(i + 1) - at(i), height)

@@ -228,15 +228,26 @@ func TestSidebarGuidesAndPrompt(t *testing.T) {
 
 func rgb(r, g, b uint8) ink { return ink{color.RGBA{r, g, b, 255}} }
 
-func TestActiveTabIsFilledAndFlat(t *testing.T) {
-	m := model{width: 60, height: 24}
-	m.state.Icons = true
-	m.state.Column = rect{Width: 60}
-	m.state.Tabs = []string{"  a.txt ✕  ", "  b.txt  "}
-	m.state.Theme.BarBg, m.state.Theme.TabActiveBg, m.state.Theme.TabActiveFg = rgb(10, 10, 10), rgb(60, 60, 90), rgb(255, 255, 255)
-	raw := strings.Split(m.View().Content, "\n")[1]
-	if strings.ContainsAny(raw, "\ue0b6\ue0b4") || !strings.Contains(raw, "48;2;60;60;90") {
-		t.Fatalf("the active tab is a flat filled tab: %q", raw)
+func TestActiveTabIsASoftPill(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		tab, line, sl ink
+		code          string
+	}{
+		{"tab colour", rgb(60, 60, 90), ink{}, ink{}, "48;2;60;60;90"},
+		{"no tab colour: the line colour", ink{}, rgb(40, 40, 40), rgb(70, 70, 70), "48;2;40;40;40"},
+		{"no tab and no line colour: selection", ink{}, ink{}, rgb(70, 70, 70), "48;2;70;70;70"},
+	} {
+		m := model{width: 60, height: 24}
+		m.state.Column = rect{Width: 60}
+		m.state.Tabs = []string{"  a.txt ✕  ", "  b.txt  "}
+		th := &m.state.Theme
+		th.BarBg, th.TabActiveBg, th.TabActiveFg, th.Line, th.Selection = rgb(10, 10, 10), tc.tab, rgb(255, 255, 255), tc.line, tc.sl
+		raw := strings.Split(m.View().Content, "\n")[1]
+		// Half blocks make a soft edge. They work in every font.
+		if !strings.Contains(raw, "▐") || !strings.Contains(raw, "▌") || strings.ContainsAny(raw, "\ue0b6\ue0b4") || !strings.Contains(raw, tc.code) {
+			t.Fatalf("%s: %q", tc.name, raw)
+		}
 	}
 }
 
@@ -265,24 +276,29 @@ func TestSoftLayersHaveNoDivider(t *testing.T) {
 	}
 }
 
-func TestFrameSurroundsTheContent(t *testing.T) {
+func TestFrameSurroundsTheEditorOnly(t *testing.T) {
 	m := model{width: 40, height: 20}
 	m.state.Pad = 1
-	m.state.Column = rect{X: 1, Width: 38}
+	m.state.Side = rect{X: 0, Y: 5, Width: 10, Height: 12}
+	m.state.Column = rect{X: 11, Y: 5, Width: 27} // the frame is at columns 10 and 38
+	cell := func(row string, x int) string { return ansi.Cut(row, x, x+1) }
 	rows := screen(&m)
 	if strings.ContainsAny(strings.Join(rows, ""), "╭╮╰╯") {
 		t.Fatal("no frame is the default")
 	}
 	m.state.Frame = true
 	rows = screen(&m)
-	last := len(rows) - 1
-	if !strings.HasPrefix(rows[2], "╭─") || !strings.HasSuffix(rows[2], "─╮") || !strings.HasPrefix(rows[last-1], "╰─") || !strings.HasSuffix(rows[last-1], "─╯") {
-		t.Fatalf("corners: %q %q", rows[2], rows[last-1])
+	bottom := m.height - 2
+	if cell(rows[2], 10) != "╭" || cell(rows[2], 38) != "╮" || cell(rows[bottom], 10) != "╰" || cell(rows[bottom], 38) != "╯" {
+		t.Fatalf("corners: %q %q", rows[2], rows[bottom])
 	}
-	for _, y := range []int{3, 10, last - 2} {
-		if !strings.HasPrefix(rows[y], "│") || !strings.HasSuffix(rows[y], "│") {
+	for _, y := range []int{3, 10, bottom - 1} {
+		if cell(rows[y], 10) != "│" || cell(rows[y], 38) != "│" {
 			t.Fatalf("row %d: %q", y, rows[y])
 		}
+	}
+	if strings.ContainsAny(ansi.Cut(rows[2], 0, 10), "╭─") || strings.ContainsAny(ansi.Cut(rows[bottom], 0, 10), "╰─") {
+		t.Fatalf("the sidebar is outside the frame: %q", rows[2])
 	}
 }
 

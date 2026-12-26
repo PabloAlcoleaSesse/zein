@@ -166,25 +166,37 @@ func clean(s string) string {
 	}, s)
 }
 
-// frame draws a rounded line around the sidebar and the editor. Rust keeps these rows and columns free.
+// frame draws a rounded line around the editor column. Its left edge is also the line between the files and the code.
+// Rust keeps the rows and the columns free.
 func (c *canvas) frame() {
-	if !c.state.Frame || c.width < 3 || c.height < 6 {
+	a := c.state.Column
+	left, right, top, bottom := a.X-1, a.X+a.Width, 2*c.state.Pad, c.height-2 // the top edge is the blank row above the tabs
+	if !c.state.Frame || left < 0 || right >= c.width || bottom-top < 3 {
 		return
 	}
-	top, bottom, right := 2*c.state.Pad, c.height-2, c.width-1 // the blank row above the tabs
 	line := func(x, y int, s string) { c.put(x, y, x+1, s, c.Gutter, c.BarBg, 0) }
-	for x := 1; x < right; x++ {
+	for x := left + 1; x < right; x++ {
 		line(x, top, "─")
 		line(x, bottom, "─")
 	}
 	for y := top + 1; y < bottom; y++ {
-		line(0, y, "│")
+		line(left, y, "│")
 		line(right, y, "│")
 	}
-	line(0, top, "╭")
+	line(left, top, "╭")
 	line(right, top, "╮")
-	line(0, bottom, "╰")
+	line(left, bottom, "╰")
 	line(right, bottom, "╯")
+}
+
+// pillBg is the colour of the active tab. A theme without a tab colour uses the line colour, then the selection colour.
+func (c *canvas) pillBg() ink {
+	for _, k := range []ink{c.TabActiveBg, c.theme.Line, c.Selection} {
+		if k.Color != nil {
+			return k
+		}
+	}
+	return ink{}
 }
 
 // layered is true when the sidebar has its own background. Then a line between it and the editor is not needed.
@@ -338,9 +350,9 @@ func (c *canvas) chrome() {
 	for i := first; i < len(s.Tabs) && x < end; i++ {
 		fg, bg, attrs := c.Gutter, c.BarBg, uint8(0)
 		if i == s.Active {
-			fg, bg, attrs = c.TabActiveFg, c.TabActiveBg, uv.AttrBold
+			fg, bg, attrs = c.TabActiveFg, c.pillBg(), uv.AttrBold
 			if s.Pad > 0 {
-				fg, bg = c.Accent, c.Bg // the active tab joins the editor below it
+				fg = c.Accent
 			}
 		}
 		label := s.Tabs[i]
@@ -360,6 +372,11 @@ func (c *canvas) chrome() {
 			c.zones = append(c.zones, zone{close, action})
 		}
 		x = c.button(x, row, end, label, fg, bg, attrs, event{Kind: "tab", Index: i}) // one blank cell follows the tab
+		if i == s.Active && bg.Color != nil && next-start >= 5 {
+			// Half blocks make a soft edge on both ends. They work in every font.
+			c.put(start, row, start+1, "▐", bg, c.BarBg, 0)
+			c.put(next-1, row, next, "▌", bg, c.BarBg, 0)
+		}
 		if r := []rune(label); whole && len(r) >= 5 && next-start == len(r) {
 			if s.Icons && i < len(s.TabIcons) && s.TabIcons[i].Color != nil {
 				c.put(start+2, row, end, string(r[2]), s.TabIcons[i], bg, attrs)
@@ -412,7 +429,7 @@ func (c *canvas) chrome() {
 	if b.X > 0 {
 		edge = b.X - 1
 	}
-	for y := row; y < c.height-1 && !c.layered(); y++ {
+	for y := row; y < c.height-1 && !c.layered() && !s.Frame; y++ {
 		c.put(edge, y, edge+1, "│", c.Gutter, c.SideBg, 0)
 	}
 	// With Pad the header is a chip of its own. It has the colour of the bars, with one cell of margin at each end.
