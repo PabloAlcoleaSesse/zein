@@ -27,7 +27,7 @@ cargo install --git https://github.com/PabloAlcoleaSesse/zein zein-tui --locked
 
 This builds the package `zein-tui` and installs the command `zein`.
 
-Or install from a local clone. The script `scripts/install.sh` removes the old `zein-tui` and runs `cargo install --path crates/tui --locked`. The first build downloads the Rust crates and Go modules.
+Or install from a local clone. The script `scripts/install.sh` removes the old `zein-tui` and runs `cargo install --path crates/tui --locked`. It installs the folder where it is, and it prints the branch. Use `scripts/install.sh <branch or commit>` to install another version. The first build downloads the Rust crates and Go modules.
 
 ```sh
 git clone https://github.com/PabloAlcoleaSesse/zein
