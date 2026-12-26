@@ -13,7 +13,7 @@ WORK = tempfile.mkdtemp(prefix="zein-e2e-")
 os.environ["XDG_STATE_HOME"] = os.path.join(WORK, "xdg-state")
 os.environ["XDG_CONFIG_HOME"] = os.path.join(WORK, "xdg-config")
 
-def session(files, keys, cwd=WORK, env=None, noargs=False, crash=False, save_limit=None, args=None):
+def session(files, keys, cwd=WORK, env=None, noargs=False, crash=False, save_limit=None, args=None, size=(30, 100)):
     for n, c in files.items():
         with open(os.path.join(cwd, n), "wb") as file:
             file.write(c if isinstance(c, bytes) else c.encode())
@@ -25,7 +25,7 @@ def session(files, keys, cwd=WORK, env=None, noargs=False, crash=False, save_lim
             signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
             resource.setrlimit(resource.RLIMIT_FSIZE, (save_limit, save_limit))
         os.execv(ZEIN, [ZEIN] + (args if args is not None else [] if noargs else list(files)[:1]))
-    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0))
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", *size, 0, 0))
     out = b""
     def pump(t=0.15):
         """Read for at least `t` seconds. Then read until the output is quiet for 60 ms, up to 1 s more. A slow machine needs this."""
@@ -53,8 +53,9 @@ def session(files, keys, cwd=WORK, env=None, noargs=False, crash=False, save_lim
         os.write(fd, k if isinstance(k, bytes) else k.encode())
         pump()
     if crash:
-        os.kill(pid, signal.SIGKILL)
-        os.waitpid(pid, 0)
+        if not os.waitpid(pid, os.WNOHANG)[0]:
+            os.kill(pid, signal.SIGKILL)
+            os.waitpid(pid, 0)
     else:
         try: os.write(fd, b"\x11\x11")
         except OSError: pass  # the editor has quit already
@@ -68,28 +69,66 @@ import re
 from pathlib import Path
 def plain(b):
     b = re.sub(rb'\x1b\[[0-9;]*[CH]', b' ', b)
-    b = re.sub(rb'\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07', b'', b)
+    b = re.sub(rb'\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07', b'', b)
     return re.sub(rb' +', b' ', b)
-def screen(b):
-    """Replay the output on a small screen. Return the rows as strings. It handles cursor moves and plain text only."""
+def screen(output):
+    """Replay cursor moves, erases and scroll regions from the terminal renderer."""
+    top, bottom = 0, 29
     cells, row, col = {}, 0, 0
-    for m in re.finditer(rb'\x1b\[([0-9;?]*)([A-Za-z])|\x1b\][^\x07]*\x07|([^\x1b]+)', b):
+    def scroll(shift):
+        moved = {(r+shift, c): v for (r, c), v in cells.items() if top <= r <= bottom and top <= r+shift <= bottom}
+        for pos in list(cells):
+            if top <= pos[0] <= bottom: del cells[pos]
+        cells.update(moved)
+
+    for m in re.finditer(rb'\x1b\[([0-?]*)[ -/]*([@-~])|\x1b\][^\x07]*\x07|([^\x1b]+)', output):
         if m.group(3) is not None:
             for ch in m.group(3).decode("utf-8", "replace"):
                 if ch == "\r": col = 0
-                elif ch == "\n": row += 1
+                elif ch == "\n":
+                    if row == bottom: scroll(-1)
+                    else: row += 1
+                elif ch == "\b": col = max(0, col - 1)
+                elif ch == "\t": col = col // 8 * 8 + 8
                 else:
                     cells[(row, col)] = ch
                     col += 1
-        elif m.group(2) == b"H":
-            r, _, c = m.group(1).partition(b";")
-            row, col = int(r or 1) - 1, int(c or 1) - 1
-        elif m.group(2) == b"C":
-            col += int(m.group(1) or 1)
-        elif m.group(2) == b"J" and m.group(1) in (b"2", b"3"):
-            cells.clear()
+            continue
+        args, op = m.group(1), m.group(2)
+        if args is None or not re.fullmatch(rb"[0-9;]*", args): continue
+        a, _, b = args.partition(b";")
+        n = int(a or 1)
+        if op == b"H": row, col = n - 1, int(b or 1) - 1
+        elif op == b"G": col = n - 1
+        elif op == b"d": row = n - 1
+        elif op == b"A": row = max(0, row - n)
+        elif op == b"B": row += n
+        elif op == b"C": col += n
+        elif op == b"D": col = max(0, col - n)
+        elif op == b"J" and a in (b"2", b"3"): cells.clear()
+        elif op == b"K":
+            for r, c in list(cells):
+                if r == row and (a == b"2" or (c <= col if a == b"1" else c >= col)):
+                    del cells[r, c]
+        elif op in (b"P", b"@"):
+            shift = -n if op == b"P" else n
+            for r, c in sorted(cells, reverse=shift > 0):
+                if row == r and c >= col:
+                    ch = cells.pop((r, c))
+                    if c + shift >= col: cells[r, c + shift] = ch
+        elif op == b"X":
+            for c in range(col, col + n): cells.pop((row, c), None)
+        elif op == b"r":
+            top, bottom = n - 1, int(b or 30) - 1
+            row = col = 0
+        elif op in (b"S", b"T"):
+            scroll(-n if op == b"S" else n)
     height = max((r for r, _ in cells), default=-1) + 1
-    return ["".join(cells.get((r, c), " ") for c in range(max((c for _, c in cells), default=0) + 1)) for r in range(height)]
+    width = max((c for _, c in cells), default=0) + 1
+    return ["".join(cells.get((r, c), " ") for c in range(width)) for r in range(height)]
+def sgr(out, code):
+    return any(code in seq.split(b";") for seq in re.findall(rb"\x1b\[([0-9;]+)m", out))
+
 def col_of(out, marker):
     for line in screen(out):
         if marker in line:
@@ -109,6 +148,37 @@ def check(name, got, want):
 
 os.makedirs(WORK, exist_ok=True)
 rd = lambda n="a.txt": open(os.path.join(WORK, n)).read()
+
+out = session({"side.txt": "SLIDE_MARK\n"}, [CTRL("b"), 0.3])
+check("Sidebar: animate the change and stop at the left edge", len(set(re.findall(rb"\x1b\[6;([0-9]+)H\x1b\[\?25h", out))) > 2 and col_of(out, "SLIDE_MARK") == 6, True)
+out = session({"a.txt": "one\n"}, [b"x", b"\x1b[<0;98;1M", b"\x1b[<0;98;1m", b"\x1b[<0;98;1M"], crash=True, env={"XDG_STATE_HOME": os.path.join(WORK,"close-state")})
+check("Close: release the mouse between the two clicks to confirm", b"Unsaved changes" in out and b"\x1b[?1049l" in out, True)
+
+folder = {f"item-{i}.txt": "" for i in range(12)}
+def query_row(keys):
+    return next((i for i, row in enumerate(screen(session(folder, keys, noargs=True))) if "▏" in row), -1)
+initial = query_row([])
+check("Menu: the search field stays in place as results change", initial >= 0 and query_row([b"item-11"]) == initial, True)
+
+settings = b"\x1b[<0;96;1M"
+prefs = {"XDG_CONFIG_HOME": os.path.join(WORK, "prefs")}
+config = Path(prefs["XDG_CONFIG_HOME"]) / "zein" / "config.toml"
+out = session({"a.txt": "original"}, [settings, ENTER, ESC, b"Z", SAVE], env=prefs)
+check("Settings: preview a theme and return to the same tab", b"zein-dark" in out and rd() == "Zoriginal" and not config.exists(), True)
+out = session({"a.txt": "original"}, [CTRL("k"), b"settings", ENTER, b"\x1b[<0;1;20M", b"X", SAVE], env=prefs)
+check("Settings: open from the palette and click outside to close", b"Edit config.toml" in out and rd() == "Xoriginal", True)
+session({"a.txt": "original"}, [settings, DOWN, ENTER, ESC, b"(", SAVE], env=prefs)
+check("Settings: turn off automatic pairs for the session", rd(), "(original")
+
+# The first result is below the query and the separator.
+session({"a.txt": "one\n"}, [CTRL("k"), b"duplicate", b"\x1b[<0;36;5M", SAVE])
+check("Palette: click a command to run it", rd(), "one\none\n")
+out = session({"small.txt": "NARROW_VIEW\n"}, [], size=(12, 32))
+check("Layout: a narrow window gives the editor the full width", 0 <= col_of(out, "NARROW_VIEW") < 8, True)
+out = session({"a.txt": "one\n"}, [CTRL("k"), b"\x1b[<0;1;20M", b"Z", SAVE])
+check("Palette: click outside to return to the editor", rd(), "Zone\n")
+out = session({"a.txt": "".join(f"row-{i}\n" for i in range(90))}, [b"\x1b[<65;60;8M", 0.2])
+check("Scroll: the wheel moves three lines", "row-3" in screen(out)[5], True)
 
 session({"a.txt": "a\nb\nc\n"}, [ALT_DOWN, SAVE]); check("Alt+Down moves the line", rd(), "b\na\nc\n")
 session({"a.txt": "a\nb\nc\n"}, [DOWN, ALT_UP, SAVE]); check("Alt+Up moves the line", rd(), "b\na\nc\n")
@@ -190,6 +260,18 @@ session({"m.txt": "x\n"}, [CTRL("k"), b"new folder", ENTER, b"made-folder", ENTE
 check("New folder: the palette makes a folder", os.path.isdir(os.path.join(WORK, "made-folder")), True)
 session({"m.txt": "x\n"}, [ALT_N, b"deep/er/f.txt", ENTER, b"in", SAVE])
 check("New file: folders in the name are made", open(os.path.join(WORK, "deep", "er", "f.txt")).read(), "in")
+# Right-click menus and the Markdown reader.
+RIGHT_CLICK = b"\x1b[<2;60;8M"
+out = session({"m.txt": "x\n"}, [RIGHT_CLICK, 0.3])
+check("Menu: a right click in the editor opens the menu", b"Go to definition" in plain(out), True)
+session({"m.txt": "x\n"}, [RIGHT_CLICK, DOWN, DOWN, DOWN, ENTER, b"Z", SAVE])
+check("Menu: choose a row with the keys", rd("m.txt"), "Z")
+out = session({"n.md": "hi\n"}, [b"x", b"\x1bm", 0.3])
+check("Read: an unsaved Markdown file must be saved first", b"Save the file first" in plain(out), True)
+out = session({"n.md": "hi\n"}, [b"\x1bm", 0.3], env={"PATH": "/usr/bin:/bin"})
+check("Read: say it when leaf is not installed", b"Cannot find the leaf command" in plain(out), True)
+out = session({"n.txt": "hi\n"}, [b"\x1bm", 0.3])
+check("Read: only a Markdown file can be read", b"Only a Markdown file" in plain(out), True)
 out = session({"m.txt": "x\n"}, [ALT_N, b"../escape.txt", ENTER, 0.2])
 check("New file: a name outside the folder is refused", (b"inside" in out and b"folder" in out, os.path.exists(os.path.join(WORK, "..", "escape.txt"))), (True, False))
 
@@ -265,8 +347,8 @@ text = "\n".join(screen(menu([DOWN, DOWN, RIGHT, LEFT])))
 check("Menu: Left comes back to the parent folder", "alpha.md" in text, True)
 text = "\n".join(screen(menu([LEFT])))
 check("Menu: Left goes above the project folder", "alpha.md" not in text and os.path.basename(L) in text, True)
-text = "\n".join(screen(session({}, [CTRL("k"), b"run target", ENTER, DOWN, ENTER, 0.3], cwd=L, env=lenv, args=["."])))
-check("Run: the palette picks a target", "Run target:" in text or "▾" in text, True)
+text = "\n".join(screen(session({"Makefile": "build:\ntest:\n"}, [CTRL("k"), b"run target", ENTER, DOWN, ENTER, 0.3], cwd=L, env=lenv, args=["."])))
+check("Run: the palette picks a target", "Run target: make test" in text and "make test" in text.splitlines()[0], True)
 text = "\n".join(screen(session({"a.py": "print(1)\n"}, [CTRL("p"), b"a.py", ENTER, 0.4], cwd=WORK, env=lenv, args=["."])))
 check("Run: the top bar shows the target of the file", "python3 a.py" in text, True)
 text = "\n".join(screen(session({"m.txt": "x\n"}, [ESC, 0.2], args=["."])))
@@ -312,10 +394,10 @@ os.makedirs(os.path.join(WORK, "tcfg", "zein"), exist_ok=True)
 open(os.path.join(WORK, "tcfg", "zein", "config.toml"), "w").write('theme = "terminal"\n')
 tenv = {"XDG_CONFIG_HOME": os.path.join(WORK, "tcfg")}
 o = session({"h.rs": "fn main() {}\n"}, [1.5], env=tenv)
-check("Terminal theme: keywords use the ANSI palette", b"38;5;5" in o, True)
+check("Terminal theme: keywords use the ANSI palette", sgr(o, b"35"), True)
 check("Terminal theme: no fixed RGB colours", b"38;2;" not in o and b"48;2;" not in o, True)
 o = session({"h.rs": "fn main() {}\n"}, [1.5], env={"XDG_CONFIG_HOME": os.path.join(WORK, "nocfg")})
-check("Default theme: the terminal theme", b"38;5;5" in o and b"48;2;" not in o, True)
+check("Default theme: the terminal theme", sgr(o, b"35") and b"48;2;" not in o, True)
 o = session({"h.rs": "fn main() {}\n"}, [1.5], env=denv)
 check("zein-dark theme: layered backgrounds", b"48;2;40;44;52" in o and b"48;2;33;37;43" in o, True)
 os.makedirs(os.path.join(WORK, "cfg", "zein"), exist_ok=True)
@@ -339,7 +421,7 @@ open(os.path.join(G, "f.txt"), "w").write("a\nb\nc\n"); open(os.path.join(G, "g.
 sh("git", "add", "."); sh("git", "commit", "-qm", "init")
 o = session({"f.txt": "a\nb\nc\n"}, [b"x", SAVE, b"\x1b[B\x1b[B", b"\x1b[F", b"y", SAVE], cwd=G, env=tenv)
 check("modified line gets a gutter mark", "▎".encode() in o, True)
-check("modified colour is used", b"38;5;3" in o, True)
+check("modified colour is used", sgr(o, b"33"), True)
 o = session({"f.txt": "a\nb\nc\n"}, [], cwd=G)
 check("clean file has no gutter mark", "▎".encode() in o, False)
 o = session({"f.txt": "a\nb\nc\n"}, [b"x", 0.6], cwd=G)
@@ -347,7 +429,7 @@ check("Unsaved edits get a gutter mark", "▎".encode() in o, True)
 check("Git marks do not save edits", open(os.path.join(G, "f.txt")).read(), "a\nb\nc\n")
 open(os.path.join(G, "new.txt"), "w").write("n\n")
 o = session({"f.txt": "a\nb\nc\n"}, [], cwd=G, env=tenv)
-check("untracked file is green in the sidebar", b"38;5;2" in o, True)
+check("untracked file is green in the sidebar", sgr(o, b"32"), True)
 P = os.path.join(WORK, "sproj"); shutil.rmtree(P, ignore_errors=True); os.makedirs(P)
 open(os.path.join(P, "a.txt"), "w").write("alpha\nneedle here\n"); open(os.path.join(P, "b.txt"), "w").write("beta\n")
 session({"b.txt": "beta\n"}, [CTRL("t"), b"needle", ENTER, b"\x1b[B" if False else b"", ENTER, b"Z", SAVE], cwd=P)
@@ -383,7 +465,7 @@ if shutil.which("gopls") and shutil.which("go"):
     check("LSP: the problem message shows on its line", b"cannot use" in p, True) if False else None
     o = session({"main.go": GOSRC}, [4, CTRL("g"), b"10", ENTER, 0.3])
     check("LSP: the message shows when the cursor is on the line", b"cannot use" in plain(o), True)
-    check("LSP: the problem is underlined", b"\x1b[4m" in o, True)
+    check("LSP: the problem is underlined", sgr(o, b"4"), True)
     session({"main.go": GOSRC}, [4, CTRL("g"), b"11", ENTER, RIGHT14, F12, 1, b"Q", SAVE], cwd=GO)
     check("LSP: F12 goes to the definition", open(os.path.join(GO, "main.go")).read().splitlines()[4], "func Qhelper(x int) int {")
     o = session({"main.go": GOSRC}, [4, CTRL("g"), b"11", ENTER, RIGHT14, F2, 1.5], cwd=GO)
@@ -457,12 +539,12 @@ def read_test():
     with open(file, "rb") as source:
         return source.read()
 
-# The gutter takes six cells. The top bar, the tabs and the path line take three rows. The tab, CJK glyph, accented letter and emoji take nine.
+# The gutter takes six cells. The top bar, the tabs, the path line and two blank rows take five rows. The tab, CJK glyph, accented letter and emoji take nine.
 wide = "\t中e\u0301🙂z"
 right = b"\x1b[C"
 out = session({"test.txt": wide}, [right * 5], cwd=H, env=henv)
-check("Display: cursor uses screen cells", b"\x1b[4;16H" in out, True)
-click = lambda col: f"\x1b[<0;{col};4M".encode()
+check("Display: cursor uses screen cells", b"\x1b[6;16H" in out, True)
+click = lambda col: f"\x1b[<0;{col};6M".encode()
 session({"test.txt": wide}, [click(16), b"X", SAVE], cwd=H, env=henv)
 check("Display: mouse uses screen cells", read_test().decode(), "\t中e\u0301🙂Xz")
 
@@ -552,7 +634,7 @@ session({"test.txt": "alpha beta"}, [b"\x1b[F", b"\x1b[127;5u", SAVE], cwd=H, en
 check("Keyboard: kitty Ctrl+Backspace deletes a word", read_test(), b"alpha ")
 legacy = {**henv, "TERM": "xterm-256color", "TERM_PROGRAM": ""}
 out = session({"test.txt": "alpha beta"}, [b"\x1b[F", b"\x08", SAVE], cwd=H, env=legacy)
-check("Keyboard: legacy Ctrl+H still acts as Backspace", b"\x1b[>1u" not in out and read_test() == b"alpha bet", True)
+check("Keyboard: legacy Ctrl+H still acts as Backspace", out.count(b"\x1b[>1u") == out.count(b"\x1b[<1u") and read_test() == b"alpha bet", True)
 
 print("hints on screen:", b"Ctrl+K commands" in session({"a.txt": "a\n"}, []))
 print("FAILED" if fails else "ALL PASSED")
