@@ -7,6 +7,11 @@ The project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- The interface uses Bubble Tea (Go) and not `ratatui`. Building Zein needs Go 1.26 or newer.
+- A key press needs 1.5 to 2.5 ms to reach the screen, and the first frame needs about 30 ms. The `ratatui` version needed about 1 ms and 15 ms.
+
 ### Added
 
 - Start menu with recent folders, folder browsing and a welcome pane.

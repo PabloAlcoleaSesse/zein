@@ -1,5 +1,12 @@
 # Config file
 
+Click the gear in the toolbar or choose **Settings** from the command palette.
+Click a row or press Enter to change its value for this session.
+Press Esc to close the pane.
+
+To keep a change for future sessions, choose **Edit config.toml**.
+Edit the file and press `Ctrl+S`. Zein reads the file at the next start.
+
 The file is `~/.config/zein/config.toml`. If `XDG_CONFIG_HOME` is set, it is `$XDG_CONFIG_HOME/zein/config.toml`. Without the file, the editor uses the defaults. A bad line gives a message in the status bar at start. The editor ignores that line.
 
 The editor reads a small part of TOML: `key = value` lines, `[section]` headers and `#` comments. A value is a string in quotes, a number, `true`, `false` or a list of strings.
