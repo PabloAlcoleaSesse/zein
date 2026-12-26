@@ -282,6 +282,8 @@ pub struct Config {
     pub sidebar_right: bool,
     /// Nerd Font icons in the sidebar and the top bar.
     pub icons: bool,
+    /// A rounded frame around the sidebar and the editor.
+    pub frame: bool,
     /// The name in the greeting of the start menu.
     pub name: Option<String>,
     pub sidebar_width: u16,
@@ -320,6 +322,7 @@ impl Config {
             sidebar: true,
             sidebar_right: false,
             icons: true,
+            frame: false,
             name: None,
             sidebar_width: 28,
             auto_pairs: true,
@@ -369,6 +372,7 @@ impl Config {
             "use_tabs" => self.use_tabs = parse_bool(value)?,
             "sidebar" => self.sidebar = parse_bool(value)?,
             "icons" => self.icons = parse_bool(value)?,
+            "frame" => self.frame = parse_bool(value)?,
             "name" => self.name = Some(parse_string(value).ok_or("name is a string")?),
             "sidebar_side" => match parse_string(value).as_deref() {
                 Some("left") => self.sidebar_right = false,
@@ -511,6 +515,13 @@ mod tests {
         assert_eq!(Config::parse("").0.name, None);
         assert_eq!(Config::parse("name = \"Ana\"").0.name.as_deref(), Some("Ana"));
         assert_eq!(Config::parse("name = 5").1.len(), 1);
+    }
+
+    #[test]
+    fn the_frame_is_off_until_the_config_turns_it_on() {
+        assert!(!Config::parse("").0.frame);
+        assert!(Config::parse("frame = true").0.frame);
+        assert_eq!(Config::parse("frame = 3").1.len(), 1);
     }
 
     #[test]

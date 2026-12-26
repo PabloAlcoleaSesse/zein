@@ -529,6 +529,15 @@ o = session({"t.txt": "hello"}, [], cwd=PL, env=penv)
 check("plugin: a broken plugin gives a message", b"bad.lua" in plain(o), True)
 session({"startup.txt": "hello"}, [SAVE], cwd=PL, env=penv)
 check("plugin: the open hook runs on startup files", open(os.path.join(PL, "startup.txt")).read(), "opened: hello")
+# The frame is an option. It is off by default.
+FR = os.path.join(WORK, "framed")
+os.makedirs(os.path.join(FR, "cfg", "zein"))
+frenv = {"XDG_CONFIG_HOME": os.path.join(FR, "cfg"), "XDG_STATE_HOME": os.path.join(FR, "state")}
+text = "\n".join(screen(session({"f.txt": "x\n"}, [], cwd=FR, env=frenv)))
+check("Frame: off by default", "╭" in text or "╰" in text, False)
+open(os.path.join(FR, "cfg", "zein", "config.toml"), "w").write("frame = true\n")
+text = "\n".join(screen(session({"f.txt": "x\n"}, [], cwd=FR, env=frenv)))
+check("Frame: frame = true draws the rounded corners", all(c in text for c in "╭╮╰╯"), True)
 # File safety and display checks.
 H = os.path.join(WORK, "harden")
 os.makedirs(os.path.join(H, "cfg", "zein"))

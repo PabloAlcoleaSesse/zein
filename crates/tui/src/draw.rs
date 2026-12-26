@@ -133,7 +133,9 @@ impl App {
         }
         let pad = u16::from(h >= ROOMY);
         let top = if h >= 9 { 3 } else { 2 } + 2 * pad;
-        self.body = Rect::new(0, 2 + 2 * pad, w, h.saturating_sub(3 + 2 * pad));
+        // The frame needs the blank row above the tabs. It takes one column on each side and the row above the status bar.
+        let frame = u16::from(self.cfg.frame && pad > 0);
+        self.body = Rect::new(frame, 2 + 2 * pad, w.saturating_sub(2 * frame), h.saturating_sub(3 + 2 * pad + frame));
         let show = self.sidebar && (w >= COMPACT || self.focus == Focus::Sidebar);
         let target = if show { clamp_sidebar(self.side_width, w) } else { 0 };
         let mut width = target;
@@ -199,7 +201,7 @@ impl App {
         json!({
             "theme":self.cfg.theme, "overlay":overlay,
             "project":project_name(&self.root), "target":target, "icons":self.cfg.icons,
-            "pad":pad, "markdown":d.buf.path.as_deref().is_some_and(super::read::is_markdown), "tabs":tabs, "active":self.active, "column":column, "side":self.side_area, "files":files,
+            "pad":pad, "frame":frame > 0, "markdown":d.buf.path.as_deref().is_some_and(super::read::is_markdown), "tabs":tabs, "active":self.active, "column":column, "side":self.side_area, "files":files,
             "sidebarFocus":self.focus == Focus::Sidebar, "panes":panes, "blank":blank,
             "path":breadcrumb(d.buf.path.as_deref(), &self.root).join(" › "),
             "branch":self.branch, "dirty":!self.git_status.is_empty(), "note":note, "saving":d.saving,

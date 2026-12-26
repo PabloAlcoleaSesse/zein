@@ -1,6 +1,7 @@
 package main
 
 import (
+	"image/color"
 	"strings"
 	"testing"
 
@@ -192,5 +193,68 @@ func TestMenuPlacement(t *testing.T) {
 	top := screen(&m)[0]
 	if at := ansi.StringWidth(strings.Split(top, "cargo run")[0]) - 1; m.popup.Min.Y != 1 || m.popup.Min.X != at {
 		t.Fatalf("menu is not below the run button: %v", m.popup)
+	}
+}
+
+func rgb(r, g, b uint8) ink { return ink{color.RGBA{r, g, b, 255}} }
+
+func TestActiveTabIsAPill(t *testing.T) {
+	for _, icons := range []bool{true, false} {
+		m := model{width: 60, height: 24}
+		m.state.Icons = icons
+		m.state.Column = rect{Width: 60}
+		m.state.Tabs = []string{"  a.txt ✕  ", "  b.txt  "}
+		m.state.Theme.BarBg, m.state.Theme.TabActiveBg, m.state.Theme.TabActiveFg = rgb(10, 10, 10), rgb(60, 60, 90), rgb(255, 255, 255)
+		row := screen(&m)[1]
+		pill := strings.Count(row, "\ue0b6") == 1 && strings.Count(row, "\ue0b4") == 1
+		if pill != icons || !strings.Contains(row, "a.txt ✕") || !strings.Contains(row, "b.txt") {
+			t.Fatalf("icons %t: %q", icons, row)
+		}
+	}
+}
+
+func TestSidebarHasAGroupLabel(t *testing.T) {
+	m := model{width: 60, height: 24}
+	m.state.Project = "proj"
+	m.state.Column = rect{X: 20, Width: 40}
+	m.state.Side = rect{X: 0, Y: 3, Width: 20, Height: 10}
+	head := ansi.Cut(screen(&m)[1], 0, 20)
+	if !strings.Contains(head, "files") || !strings.Contains(head, "proj") || strings.Index(head, "files") > strings.Index(head, "proj") {
+		t.Fatalf("sidebar header %q", head)
+	}
+}
+
+func TestSoftLayersHaveNoDivider(t *testing.T) {
+	m := model{width: 60, height: 24}
+	m.state.Column = rect{X: 20, Width: 40}
+	m.state.Side = rect{X: 0, Y: 3, Width: 20, Height: 10}
+	m.state.Theme.Bg, m.state.Theme.SideBg = rgb(30, 30, 30), rgb(20, 20, 20)
+	if strings.Contains(strings.Join(screen(&m), "\n"), "│") {
+		t.Fatal("two different backgrounds need no line")
+	}
+	m.state.Theme.SideBg = m.state.Theme.Bg
+	if !strings.Contains(strings.Join(screen(&m), "\n"), "│") {
+		t.Fatal("the same background needs a line")
+	}
+}
+
+func TestFrameSurroundsTheContent(t *testing.T) {
+	m := model{width: 40, height: 20}
+	m.state.Pad = 1
+	m.state.Column = rect{X: 1, Width: 38}
+	rows := screen(&m)
+	if strings.ContainsAny(strings.Join(rows, ""), "╭╮╰╯") {
+		t.Fatal("no frame is the default")
+	}
+	m.state.Frame = true
+	rows = screen(&m)
+	last := len(rows) - 1
+	if !strings.HasPrefix(rows[1], "╭─") || !strings.HasSuffix(rows[1], "─╮") || !strings.HasPrefix(rows[last-1], "╰─") || !strings.HasSuffix(rows[last-1], "─╯") {
+		t.Fatalf("corners: %q %q", rows[1], rows[last-1])
+	}
+	for _, y := range []int{2, 10, last - 2} {
+		if !strings.HasPrefix(rows[y], "│") || !strings.HasSuffix(rows[y], "│") {
+			t.Fatalf("row %d: %q", y, rows[y])
+		}
 	}
 }

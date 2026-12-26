@@ -83,15 +83,15 @@ type dialog struct {
 }
 
 type snapshot struct {
-	Theme                                          theme
-	Project, Target, Path, Branch, Note, Lang, Lsp string
-	Icons, SidebarFocus, Blank, Dirty, Saving      bool
-	Markdown                                       bool
-	Active, Line, Col, Errors, Warnings, Pad       int
-	Tabs                                           []string
-	Column, Side                                   rect
-	Panes                                          []pane
-	Files                                          []struct {
+	Theme                                            theme
+	Project, Target, Path, Branch, Note, Lang, Lsp   string
+	Icons, SidebarFocus, Blank, Dirty, Saving, Frame bool
+	Markdown                                         bool
+	Active, Line, Col, Errors, Warnings, Pad         int
+	Tabs                                             []string
+	Column, Side                                     rect
+	Panes                                            []pane
+	Files                                            []struct {
 		Text     string
 		Fg       ink
 		Selected bool
@@ -140,6 +140,7 @@ func (m *model) View() tea.View {
 			c.welcome()
 		}
 		c.status()
+		c.frame()
 	}
 	if d := m.state.Overlay; d != nil {
 		m.zones = m.zones[:0]
@@ -159,6 +160,41 @@ func clean(s string) string {
 		}
 		return r
 	}, s)
+}
+
+// frame draws a rounded line around the sidebar and the editor. Rust keeps these rows and columns free.
+func (c *canvas) frame() {
+	if !c.state.Frame || c.width < 3 || c.height < 6 {
+		return
+	}
+	top, bottom, right := c.state.Pad, c.height-2, c.width-1 // the blank row above the tabs
+	line := func(x, y int, s string) { c.put(x, y, x+1, s, c.Gutter, c.BarBg, 0) }
+	for x := 1; x < right; x++ {
+		line(x, top, "─")
+		line(x, bottom, "─")
+	}
+	for y := top + 1; y < bottom; y++ {
+		line(0, y, "│")
+		line(right, y, "│")
+	}
+	line(0, top, "╭")
+	line(right, top, "╮")
+	line(0, bottom, "╰")
+	line(right, bottom, "╯")
+}
+
+// layered is true when the sidebar has its own background. Then a line between it and the editor is not needed.
+func (c *canvas) layered() bool {
+	side, editor := c.SideBg.Color, c.Bg.Color
+	if side == nil {
+		return false
+	}
+	if editor == nil {
+		return true
+	}
+	sr, sg, sb, _ := side.RGBA()
+	er, eg, eb, _ := editor.RGBA()
+	return sr != er || sg != eg || sb != eb
 }
 
 func (c *canvas) fill(r image.Rectangle, bg ink) {
@@ -301,7 +337,13 @@ func (c *canvas) chrome() {
 		if i == s.Active && next-x >= 5 {
 			c.zones = append(c.zones, zone{image.Rect(next-4, row, next, row+1), ctrl("w")})
 		}
+		start := x
 		x = c.button(x, row, end, label, fg, bg, attrs, event{Kind: "tab", Index: i})
+		if i == s.Active && s.Icons && next-start >= 5 {
+			// Round caps over the two blank cells at both ends make a pill.
+			c.put(start, row, start+1, "\ue0b6", bg, c.BarBg, 0)
+			c.put(next-1, row, next, "\ue0b4", bg, c.BarBg, 0)
+		}
 	}
 	if end-x >= 3 {
 		c.button(x, row, end, " + ", c.Accent, c.BarBg, 0, ctrl("n"))
@@ -327,10 +369,12 @@ func (c *canvas) chrome() {
 	if b.X > 0 {
 		edge = b.X - 1
 	}
-	for y := row; y < c.height-1; y++ {
+	for y := row; y < c.height-1 && !c.layered(); y++ {
 		c.put(edge, y, edge+1, "│", c.Gutter, c.SideBg, 0)
 	}
-	c.button(b.X, row, br-3, " Files ", c.Accent, c.SideBg, uv.AttrBold, ctrl("e"))
+	const group = " files "
+	c.button(b.X, row, br-3, group, c.Gutter, c.SideBg, 0, ctrl("e"))
+	c.put(b.X+len(group), row, br-3, ansi.Truncate(clean(s.Project), max(0, b.Width-len(group)-4), "…"), c.Accent, c.SideBg, 0)
 	c.button(br-3, row, br, " + ", c.Gutter, c.SideBg, 0, event{Kind: "key", Alt: true, Text: "n"})
 	for i, f := range s.Files {
 		y := b.Y + i

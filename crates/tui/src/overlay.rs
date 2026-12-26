@@ -104,7 +104,7 @@ pub(super) struct Completions {
 }
 
 enum Setting {
-    Theme, Pairs, Indent, Side, Icons, File,
+    Theme, Pairs, Indent, Side, Icons, Frame, File,
 }
 
 pub(super) enum Overlay {
@@ -211,7 +211,7 @@ impl App {
         self.find_jump(from, forward);
     }
 
-    fn settings(&self) -> [(&'static str, &'static str, Setting); 6] {
+    fn settings(&self) -> [(&'static str, &'static str, Setting); 7] {
         let on = |yes| if yes { "On" } else { "Off" };
         [
             ("Theme", self.cfg.theme.name, Setting::Theme),
@@ -219,6 +219,7 @@ impl App {
             ("Indentation", if self.cfg.use_tabs { "Tabs" } else { "Spaces" }, Setting::Indent),
             ("Sidebar side", if self.cfg.sidebar_right { "Right" } else { "Left" }, Setting::Side),
             ("Icons", on(self.cfg.icons), Setting::Icons),
+            ("Frame", on(self.cfg.frame), Setting::Frame),
             ("Edit config.toml", "Open ›", Setting::File),
         ]
     }
@@ -234,6 +235,7 @@ impl App {
                 Setting::Indent => self.cfg.use_tabs = !self.cfg.use_tabs,
                 Setting::Side => self.cfg.sidebar_right = !self.cfg.sidebar_right,
                 Setting::Icons => self.cfg.icons = !self.cfg.icons,
+                Setting::Frame => self.cfg.frame = !self.cfg.frame,
                 Setting::File => {
                     let Some(path) = Config::path() else {
                         self.msg = "Cannot find the settings folder.".into();
