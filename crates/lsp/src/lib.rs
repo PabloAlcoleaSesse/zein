@@ -133,6 +133,17 @@ pub struct CompletionItem {
     /// The text to insert. A snippet gives the label.
     pub insert: String,
     pub detail: String,
+    /// The text to match against what the user typed. Defaults to `label`.
+    pub filter: String,
+    /// The sort key from the server, or empty when omitted.
+    pub sort: String,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CompletionTrigger {
+    Invoked,
+    Character(char),
+    Incomplete,
 }
 
 #[derive(Clone, Debug)]
@@ -176,6 +187,10 @@ pub fn parse_diagnostics(params: &Value) -> Option<(PathBuf, Vec<Diagnostic>)> {
     Some((path, list))
 }
 
+pub fn is_incomplete(result: &Value) -> bool {
+    result["isIncomplete"].as_bool().unwrap_or(false)
+}
+
 pub fn parse_completion(result: &Value) -> Vec<CompletionItem> {
     let items = result.as_array().or_else(|| result["items"].as_array());
     items
@@ -188,6 +203,12 @@ pub fn parse_completion(result: &Value) -> Vec<CompletionItem> {
                 .or_else(|| i["insertText"].as_str())
                 .unwrap_or(&label);
             let snippet = i["insertTextFormat"].as_u64() == Some(2);
+            let filter = i["filterText"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&label)
+                .to_string();
+            let sort = i["sortText"].as_str().unwrap_or("").to_string();
             Some(CompletionItem {
                 insert: if snippet {
                     label.clone()
@@ -195,6 +216,8 @@ pub fn parse_completion(result: &Value) -> Vec<CompletionItem> {
                     text.to_string()
                 },
                 detail: i["detail"].as_str().unwrap_or("").to_string(),
+                filter,
+                sort,
                 label,
             })
         })
@@ -252,6 +275,7 @@ pub enum Event {
     Completion {
         id: u64,
         items: Vec<CompletionItem>,
+        incomplete: bool,
     },
     Hover {
         id: u64,
@@ -288,6 +312,8 @@ pub struct Client {
     ready: bool,
     dead: bool,
     sync: SyncKind,
+    can_complete: bool,
+    trigger_chars: Vec<char>,
     /// Messages for a server that is not ready yet.
     queue: Vec<Value>,
 }
@@ -349,6 +375,8 @@ impl Client {
             ready: false,
             dead: false,
             sync: SyncKind::None,
+            can_complete: false,
+            trigger_chars: vec![],
             queue: vec![],
         };
         let caps = json!({
@@ -376,6 +404,14 @@ impl Client {
 
     pub fn sync_kind(&self) -> SyncKind {
         self.sync
+    }
+
+    pub fn can_complete(&self) -> bool {
+        self.can_complete
+    }
+
+    pub fn trigger_characters(&self) -> &[char] {
+        &self.trigger_chars
     }
 
     fn write(&mut self, msg: Value) {
@@ -448,11 +484,25 @@ impl Client {
 
     /// Ask for completions at a position (the column counts UTF-16 units). The answer is an `Event`.
     pub fn completion(&mut self, path: &Path, line: usize, col: usize) -> u64 {
-        self.request(
-            Kind::Completion,
-            "textDocument/completion",
-            Self::at(path, line, col),
-        )
+        self.completion_with(path, line, col, CompletionTrigger::Invoked)
+    }
+
+    pub fn completion_with(
+        &mut self,
+        path: &Path,
+        line: usize,
+        col: usize,
+        trigger: CompletionTrigger,
+    ) -> u64 {
+        let mut params = Self::at(path, line, col);
+        params["context"] = match trigger {
+            CompletionTrigger::Invoked => json!({"triggerKind": 1}),
+            CompletionTrigger::Character(c) => {
+                json!({"triggerKind": 2, "triggerCharacter": c.to_string()})
+            }
+            CompletionTrigger::Incomplete => json!({"triggerKind": 3}),
+        };
+        self.request(Kind::Completion, "textDocument/completion", params)
     }
     pub fn hover(&mut self, path: &Path, line: usize, col: usize) -> u64 {
         self.request(Kind::Hover, "textDocument/hover", Self::at(path, line, col))
@@ -521,6 +571,18 @@ impl Client {
                             Some(2) => SyncKind::Incremental,
                             _ => SyncKind::None,
                         };
+                        let comp = &result["capabilities"]["completionProvider"];
+                        self.can_complete = comp.is_object() || comp.as_bool() == Some(true);
+                        self.trigger_chars = comp["triggerCharacters"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|v| {
+                                let mut chars = v.as_str()?.chars();
+                                let c = chars.next()?;
+                                chars.next().is_none().then_some(c)
+                            })
+                            .collect();
                         self.ready = true;
                         self.write(
                             json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}),
@@ -533,6 +595,7 @@ impl Client {
                     Some(Kind::Completion) => events.push(Event::Completion {
                         id,
                         items: parse_completion(result),
+                        incomplete: is_incomplete(result),
                     }),
                     Some(Kind::Hover) => events.push(Event::Hover {
                         id,
@@ -586,5 +649,64 @@ mod tests {
             events.len()
         );
         assert!(client.is_dead());
+    }
+
+    #[test]
+    fn init_reads_completion_capabilities_and_sends_trigger_context() {
+        let init = r#"{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"textDocumentSync":2,"completionProvider":{"triggerCharacters":[".",":","multi"]}}}}"#;
+        let comp = r#"{"jsonrpc":"2.0","id":2,"result":{"isIncomplete":true,"items":[{"label":"Println","filterText":"Println","sortText":"0"}]}}"#;
+        let script = format!(
+            concat!(
+                "printf 'Content-Length: {}\\r\\n\\r\\n{}'; ",
+                "while IFS= read -r h; do ",
+                "  h=${{h%$(printf '\\r')}}; ",
+                "  case \"$h\" in Content-Length:*) len=${{h#Content-Length: }};; ",
+                "  '') body=$(dd bs=1 count=\"$len\" 2>/dev/null); ",
+                "      case \"$body\" in *'\"triggerKind\":2'*'\"triggerCharacter\":\".\"'*|*'\"triggerCharacter\":\".\"'*'\"triggerKind\":2'*) ",
+                "          printf 'Content-Length: {}\\r\\n\\r\\n{}'; break;; esac;; ",
+                "  esac; ",
+                "done; sleep 5"
+            ),
+            init.len(),
+            init,
+            comp.len(),
+            comp
+        );
+        let cmd = ["sh".to_string(), "-c".to_string(), script];
+        let mut client = Client::start(&cmd, Path::new(".")).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut ready = false;
+        while !ready && Instant::now() < deadline {
+            for e in client.poll() {
+                if matches!(e, Event::Ready) {
+                    ready = true;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(ready);
+        assert!(client.can_complete());
+        assert_eq!(client.trigger_characters(), &['.', ':']);
+        let id =
+            client.completion_with(Path::new("/a.go"), 1, 2, CompletionTrigger::Character('.'));
+        let mut got = None;
+        while got.is_none() && Instant::now() < deadline {
+            for e in client.poll() {
+                if let Event::Completion {
+                    id: got_id,
+                    items,
+                    incomplete,
+                } = e
+                {
+                    got = Some((got_id, items, incomplete));
+                }
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let (got_id, items, incomplete) = got.expect("completion event");
+        assert_eq!(got_id, id);
+        assert!(incomplete);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].label, "Println");
     }
 }
