@@ -98,9 +98,65 @@ impl SearchBar {
 }
 
 pub(super) struct Completions {
-    pub(super) items: Vec<CompletionItem>,
+    all: Vec<CompletionItem>,
+    pub(super) hits: Vec<usize>,
     pub(super) sel: usize,
     pub(super) prefix: usize, // chars before the cursor that the choice replaces
+    pub(super) doc: u64,
+    pub(super) line: usize,
+    pub(super) start_col: usize,
+    pub(super) incomplete: bool,
+    pub(super) manual: bool,
+}
+
+impl Completions {
+    pub(super) fn new(
+        all: Vec<CompletionItem>,
+        prefix: &str,
+        doc: u64,
+        line: usize,
+        start_col: usize,
+        incomplete: bool,
+        manual: bool,
+    ) -> Self {
+        let mut c = Self { all, hits: vec![], sel: 0, prefix: 0, doc, line, start_col, incomplete, manual };
+        c.refilter(prefix);
+        c
+    }
+
+    pub(super) fn refilter(&mut self, prefix: &str) {
+        self.prefix = prefix.chars().count();
+        let mut scored: Vec<(i64, usize)> = self
+            .all
+            .iter()
+            .enumerate()
+            .filter_map(|(i, item)| fuzzy::score(prefix, &item.filter).map(|s| (s, i)))
+            .collect();
+        scored.sort_by(|&(sa, ia), &(sb, ib)| {
+            sb.cmp(&sa).then_with(|| {
+                let (a, b) = (&self.all[ia].sort, &self.all[ib].sort);
+                if !a.is_empty() && !b.is_empty() { a.cmp(b) } else { ia.cmp(&ib) }
+            })
+        });
+        self.hits = scored.into_iter().take(12).map(|(_, i)| i).collect();
+        self.sel = 0;
+    }
+
+    pub(super) fn should_hide(&self, prefix: &str) -> bool {
+        self.hits.is_empty()
+            || (!self.manual
+                && self.hits.len() == 1
+                && !prefix.is_empty()
+                && self.all[self.hits[0]].insert == prefix)
+    }
+
+    pub(super) fn selected(&self) -> Option<&CompletionItem> {
+        self.hits.get(self.sel).map(|&i| &self.all[i])
+    }
+
+    pub(super) fn item(&self, index: usize) -> &CompletionItem {
+        &self.all[index]
+    }
 }
 
 enum Setting {
@@ -119,6 +175,7 @@ pub(super) enum Overlay {
     Info(Vec<String>),
     Complete(Completions),
     Recovery,
+    Source,
 }
 
 impl App {
@@ -258,6 +315,7 @@ impl App {
     pub(super) fn overlay_key(&mut self, k: KeyEvent) {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         let alt = k.modifiers.contains(KeyModifiers::ALT);
+        let shift = k.modifiers.contains(KeyModifiers::SHIFT);
         if matches!(self.overlay, Some(Overlay::Recovery)) {
             match k.code {
                 KeyCode::Enter => self.choose_recovery(true),
@@ -268,6 +326,9 @@ impl App {
             self.overlay = None;
             return;
         }
+        if matches!(self.overlay, Some(Overlay::Source)) {
+            return self.source_key(k);
+        }
         if ctrl && k.code == KeyCode::Char('v') && matches!(self.overlay, Some(Overlay::Find(_))) {
             return self.paste(&self.clip.clone());
         }
@@ -275,6 +336,7 @@ impl App {
             match &self.overlay {
                 Some(Overlay::Find(fb)) => self.last_query = fb.query.clone(),
                 Some(Overlay::Search(sb)) => sb.cancel.store(true, Ordering::Relaxed),
+                Some(Overlay::Complete(_)) => self.cancel_completion(),
                 _ => {}
             }
             self.overlay = None;
@@ -344,24 +406,39 @@ impl App {
                 }
                 self.overlay = Some(Overlay::Search(sb));
             }
-            Some(Overlay::Info(_)) => {}
+            Some(Overlay::Info(_) | Overlay::Source) => {}
             Some(Overlay::Complete(mut c)) => match k.code {
-                KeyCode::Up => {
+                KeyCode::Up if !ctrl && !alt && !shift => {
                     c.sel = c.sel.saturating_sub(1);
                     self.overlay = Some(Overlay::Complete(c));
                 }
-                KeyCode::Down => {
-                    c.sel = (c.sel + 1).min(c.items.len() - 1);
+                KeyCode::Down if !ctrl && !alt && !shift => {
+                    c.sel = (c.sel + 1).min(c.hits.len().saturating_sub(1));
                     self.overlay = Some(Overlay::Complete(c));
                 }
-                KeyCode::Enter | KeyCode::Tab => {
-                    let b = &mut self.doc().buf;
-                    let at = b.cursor();
-                    b.select(at - c.prefix.min(at), at);
-                    b.paste(&c.items[c.sel].insert);
-                    self.follow_cursor();
+                KeyCode::Enter | KeyCode::Tab if !ctrl && !alt && !shift => {
+                    self.cancel_completion();
+                    if let Some(insert) = c.selected().map(|item| item.insert.clone()) {
+                        let b = &mut self.doc().buf;
+                        let at = b.cursor();
+                        b.select(at - c.prefix.min(at), at);
+                        b.paste(&insert);
+                        self.follow_cursor();
+                    }
                 }
-                _ => self.on_key(k), // any other key closes the list and does its own work
+                KeyCode::Char(ch) if !ctrl && !alt && super::is_ident(ch) => {
+                    self.type_editor_char(ch);
+                    self.update_completion(c);
+                }
+                KeyCode::Backspace if !ctrl && !alt => {
+                    self.doc().buf.backspace();
+                    self.follow_cursor();
+                    self.update_completion(c);
+                }
+                _ => {
+                    self.cancel_completion();
+                    self.on_key(k); // any other key closes the list and does its own work
+                }
             },
             Some(Overlay::Name(mut bar)) => match k.code {
                 KeyCode::Enter => self.create_entry(bar),
@@ -442,6 +519,9 @@ impl App {
 
     pub(super) fn paste(&mut self, text: &str) {
         self.save_confirm = None;
+        if self.source_paste(text) {
+            return;
+        }
         let line = text.lines().next().unwrap_or("");
         if let Some(start) = &mut self.start && self.overlay.is_none() {
             start.query.push_str(line);
@@ -471,7 +551,11 @@ impl App {
                 bar.text.push_str(line);
                 return;
             }
-            Some(Overlay::Settings(_) | Overlay::Menu(_) | Overlay::Info(_) | Overlay::Complete(_) | Overlay::Recovery) => return,
+            Some(Overlay::Complete(_)) => {
+                self.overlay = None;
+                self.cancel_completion();
+            }
+            Some(Overlay::Settings(_) | Overlay::Menu(_) | Overlay::Info(_) | Overlay::Recovery | Overlay::Source) => return,
             Some(Overlay::Goto(_)) => return,
             None => {}
         }
@@ -489,7 +573,7 @@ impl App {
                 Overlay::Palette(p) | Overlay::Files(p) if row < p.hits.len() => p.sel = row,
                 Overlay::Menu(m) if row < m.rows.len() => m.sel = row,
                 Overlay::Search(s) if row < s.hits.len() => s.sel = row,
-                Overlay::Complete(c) if row < c.items.len() => c.sel = row,
+                Overlay::Complete(c) if row < c.hits.len() => c.sel = row,
                 _ => return,
             }
         } else if let Some(start) = &mut self.start {
@@ -521,6 +605,7 @@ impl App {
                 let (x, y) = m.at.map_or((-1, -1), |(x, y)| (i32::from(x), i32::from(y)));
                 json!({"kind":"menu","rows":rows,"selected":m.sel,"offset":offset,"x":x,"y":y})
             }
+            Some(Overlay::Source) => self.source_dialog(width, height),
             Some(Overlay::Palette(p) | Overlay::Files(p)) => {
                 let shown = height.saturating_sub(7).clamp(1, 12) as usize;
                 let offset = (p.sel + 1).saturating_sub(shown);
@@ -551,9 +636,18 @@ impl App {
             }
             Some(Overlay::Info(lines)) => json!({"kind":"info","title":"Info   Esc closes","lines":lines.iter().take(height as usize).collect::<Vec<_>>()}),
             Some(Overlay::Complete(c)) => {
-                let shown = height.saturating_sub(2).max(1) as usize;
+                let shown = height.saturating_sub(2).clamp(1, 12) as usize;
                 let offset = (c.sel + 1).saturating_sub(shown);
-                let rows: Vec<_> = c.items.iter().skip(offset).take(shown).map(|i| [&i.label, &i.detail]).collect();
+                let rows: Vec<_> = c
+                    .hits
+                    .iter()
+                    .skip(offset)
+                    .take(shown)
+                    .map(|&i| {
+                        let item = c.item(i);
+                        [&item.label, &item.detail]
+                    })
+                    .collect();
                 json!({"kind":"complete","rows":rows,"selected":c.sel,"offset":offset})
             }
             Some(Overlay::Name(nb)) => {

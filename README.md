@@ -91,6 +91,8 @@ Press `Ctrl+K` (or `F1`) to open the command palette. Type a part of a command n
 | Alt+. / Alt+, | Make the sidebar wider / narrower (or drag its border with the mouse) |
 | Alt+N | New file (in the selected folder of the sidebar, or in the project folder) |
 | Ctrl+E | Move focus between sidebar and editor |
+| Alt+G | Show the Git changes in the sidebar, or the files again |
+| Alt+Shift+G | Open the commit view (the list, the diff and the message box) |
 | Ctrl+Q | Quit (press twice if unsaved) |
 
 A search with a lower case query ignores case. A search with a capital letter matches case. To find text across lines, open Find with a selection or paste text into the Find field.
@@ -98,6 +100,24 @@ A search with a lower case query ignores case. A search with a capital letter ma
 With regular expressions on, Find and replace use the [regex syntax](https://docs.rs/regex/latest/regex/#syntax). Use `$1` in the replacement for group 1. A pattern matches one line at a time, and it skips empty matches. A pattern with no capital letters ignores case.
 
 In the sidebar: Up and Down move, Enter opens a file or folder, Esc returns to the editor.
+
+## Git: stage and commit
+
+Press Alt+G to show the changes in the sidebar. They are in two groups: *Staged* and *Changes*. A letter shows the kind of change: `M` changed, `A` added, `D` deleted, `R` renamed, `U` new file that Git does not track yet.
+
+| Key | Action |
+|---|---|
+| Up, Down | Select a file |
+| Space or `s` | Stage the file, or unstage it if it is staged. You can also click the dot or the letter. |
+| `a` / `u` | Stage all files / unstage all files |
+| `c` or Tab | Write the commit message. Enter commits. Alt+Enter adds a line. Esc leaves the box. |
+| Enter | Open the commit view |
+| `g` | Open the commit graph |
+| Esc | Back to the editor |
+
+The commit view (Alt+Shift+G, or Enter in the sidebar) shows the files on the left and the diff of the selected file on the right. PageUp and PageDown scroll the diff. The **Graph** tab shows the commits of all branches. Both views also work with the mouse.
+
+Zein does not discard changes, push or pull. Use `git` for these.
 
 Click to place the cursor. Drag to select text. Use the wheel to scroll the pane under the pointer. To stop the scroll, press a key.
 

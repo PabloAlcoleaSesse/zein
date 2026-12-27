@@ -14,6 +14,8 @@ The project follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Git changes in the sidebar (Alt+G), with the staged and the unstaged files. Select a file and press Space to stage or unstage it. Write a message and press Enter to commit.
+- A full commit view (Alt+Shift+G) with the diff of the selected file, and a graph of the commits of all branches. The palette has commands for both.
 - On terminals that support graphics, Zein draws small, smooth curves on the active tab and the sidebar header.
 - If the theme has no tab colour, the active tab uses the line colour or the selection colour.
 - Click the project name in the sidebar to focus the file list. If the sidebar has its own background, Zein hides the divider.

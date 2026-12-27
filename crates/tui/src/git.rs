@@ -23,6 +23,28 @@ pub enum Request {
     Status,
     Marks { doc: u64, version: u64, path: PathBuf, text: Text },
     Files(u64),
+    Op(Op),
+}
+
+/// A job for the commit views. Each one gets exactly one `Reply::Op`.
+pub enum Op {
+    Refresh,
+    Stage(Vec<String>),
+    Unstage(Vec<String>),
+    Commit(String),
+    Diff { path: String, staged: bool },
+    Log,
+}
+
+/// The answer to an `Op`. `changed` is true when Git itself changed, so the marks and the status are stale.
+#[derive(Default)]
+pub struct Done {
+    pub error: Option<String>,
+    pub note: String,
+    pub changes: Option<Vec<Change>>,
+    pub diff: Option<(String, bool, String)>,
+    pub log: Option<Vec<Entry>>,
+    pub changed: bool,
 }
 
 pub enum Reply {
@@ -30,6 +52,7 @@ pub enum Reply {
     Branch(String),
     Marks { doc: u64, version: u64, marks: Vec<(usize, Mark)> },
     Files(u64, Vec<String>),
+    Op(Done),
 }
 
 /// Runs `git` on its own thread, so the editor never waits for it.
@@ -53,6 +76,7 @@ impl Worker {
                     }
                     Request::Marks { doc, version, path, text } => Reply::Marks { doc, version, marks: file_marks(&path, &text) },
                     Request::Files(id) => Reply::Files(id, list_project_files()),
+                    Request::Op(op) => Reply::Op(do_op(Path::new("."), op)),
                 };
                 if done.send(reply).is_err() {
                     return;
@@ -107,6 +131,147 @@ pub fn parse_status(out: &str) -> Vec<(String, char)> {
         v.push((path.to_string(), if y == ' ' { x } else { y }));
     }
     v
+}
+
+/// One changed file. `index` is the staged letter and `tree` is the letter of the working tree. A blank means no change.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Change {
+    pub path: String,
+    pub index: char,
+    pub tree: char,
+}
+
+impl Change {
+    pub fn staged(&self) -> bool {
+        !matches!(self.index, ' ' | '?' | 'U')
+    }
+
+    pub fn unstaged(&self) -> bool {
+        self.tree != ' ' || self.index == 'U'
+    }
+}
+
+pub fn parse_changes(out: &str) -> Vec<Change> {
+    let mut entries = out.split('\0');
+    let mut v = vec![];
+    while let Some(e) = entries.next() {
+        let mut c = e.chars();
+        let (Some(index), Some(tree)) = (c.next(), c.next()) else { continue };
+        if matches!(index, 'R' | 'C') || matches!(tree, 'R' | 'C') {
+            entries.next(); // the old name
+        }
+        v.push(Change { path: e.get(3..).unwrap_or("").to_string(), index, tree });
+    }
+    v
+}
+
+/// Every changed file of the repository that holds `dir`, with untracked files listed one by one.
+pub fn changes(dir: &Path) -> Vec<Change> {
+    git(dir, &["status", "--porcelain=v1", "-z", "-uall"]).map_or_else(Vec::new, |out| parse_changes(&out))
+}
+
+/// Run `git` and return its text. An error holds the text that Git printed.
+fn run(dir: &Path, args: &[&str]) -> Result<String, String> {
+    let out = Command::new("git").arg("-C").arg(dir).args(args).output().map_err(|e| e.to_string())?;
+    let text = |b: &[u8]| String::from_utf8_lossy(b).trim().to_string();
+    if out.status.success() {
+        Ok(text(&out.stdout))
+    } else {
+        Err([text(&out.stderr), text(&out.stdout)].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n"))
+    }
+}
+
+/// The paths are relative to the top of the repository, as `changes` gives them.
+fn specs(paths: &[String]) -> Vec<String> {
+    paths.iter().map(|p| format!(":(top,literal){p}")).collect()
+}
+
+pub fn stage(dir: &Path, paths: &[String]) -> Result<(), String> {
+    let specs = specs(paths);
+    let args: Vec<&str> = ["add", "-A", "--"].into_iter().chain(specs.iter().map(String::as_str)).collect();
+    run(dir, &args).map(drop)
+}
+
+pub fn unstage(dir: &Path, paths: &[String]) -> Result<(), String> {
+    let specs = specs(paths);
+    let args: Vec<&str> = ["reset", "-q", "--"].into_iter().chain(specs.iter().map(String::as_str)).collect();
+    run(dir, &args).map(drop)
+}
+
+/// Commit what is staged. The answer is the first line that Git prints.
+pub fn commit(dir: &Path, message: &str) -> Result<String, String> {
+    if message.trim().is_empty() {
+        return Err("Write a commit message.".into());
+    }
+    run(dir, &["commit", "-q", "-m", message.trim()])?;
+    Ok(run(dir, &["log", "-1", "--format=%h %s"]).unwrap_or_default())
+}
+
+/// The diff of one file, as text. An untracked file shows all its lines as added.
+pub fn diff(dir: &Path, path: &str, staged: bool) -> String {
+    let spec = format!(":(top,literal){path}");
+    let mut args = vec!["diff", "--no-color"];
+    if staged {
+        args.push("--cached");
+    }
+    args.extend(["--", &spec]);
+    let text = run(dir, &args).unwrap_or_default();
+    if !text.is_empty() || staged {
+        return text;
+    }
+    // No tracked change: show a new file. `--no-index` exits with 1 when the files differ.
+    let Ok(top) = run(dir, &["rev-parse", "--show-toplevel"]) else { return text };
+    let out = Command::new("git").current_dir(&top).args(["diff", "--no-color", "--no-index", "--", "/dev/null", path]).output();
+    out.map_or(text, |o| String::from_utf8_lossy(&o.stdout).trim_end().to_string())
+}
+
+fn do_op(dir: &Path, op: Op) -> Done {
+    let mut done = Done { changed: !matches!(op, Op::Refresh), ..Done::default() };
+    let result = match op {
+        Op::Refresh => Ok(String::new()),
+        Op::Stage(paths) => stage(dir, &paths).map(|()| String::new()),
+        Op::Unstage(paths) => unstage(dir, &paths).map(|()| String::new()),
+        Op::Commit(message) => commit(dir, &message),
+        Op::Diff { path, staged } => {
+            let text = diff(dir, &path, staged);
+            done.diff = Some((path, staged, text));
+            return done;
+        }
+        Op::Log => {
+            done.log = Some(log(dir, 300));
+            return done;
+        }
+    };
+    match result {
+        Ok(note) => done.note = note,
+        Err(e) => (done.error, done.changed) = (Some(e), false),
+    }
+    done.changes = Some(changes(dir));
+    done
+}
+
+/// One row of the commit graph. A row that holds only lines between commits has an empty `hash`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Entry {
+    pub graph: String,
+    pub hash: String,
+    pub refs: String,
+    pub subject: String,
+    pub author: String,
+    pub when: String,
+}
+
+pub fn log(dir: &Path, limit: usize) -> Vec<Entry> {
+    let limit = limit.to_string();
+    let args = ["log", "--graph", "--all", "--topo-order", "--decorate=short", "-n", &limit, "--abbrev=7", "--format=%x1f%h%x1f%D%x1f%s%x1f%an%x1f%ar"];
+    run(dir, &args).map_or_else(|_| vec![], |out| out.lines().map(parse_entry).collect())
+}
+
+fn parse_entry(line: &str) -> Entry {
+    let mut parts = line.split('\x1f');
+    let graph = parts.next().unwrap_or("").to_string();
+    let mut next = || parts.next().unwrap_or("").to_string();
+    Entry { graph, hash: next(), refs: next(), subject: next(), author: next(), when: next() }
 }
 
 fn git(dir: &Path, args: &[&str]) -> Option<String> {
@@ -214,5 +379,142 @@ mod tests {
                 ("gone.rs".to_string(), 'D'),
             ]
         );
+    }
+
+    fn repo() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        for args in [&["init", "-q"][..], &["config", "user.name", "Test"], &["config", "user.email", "test@example.com"], &["config", "commit.gpgsign", "false"]] {
+            assert!(git(dir.path(), args).is_some(), "git {args:?}");
+        }
+        dir
+    }
+
+    fn put(dir: &Path, name: &str, text: &str) {
+        let path = dir.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    fn summary(dir: &Path) -> Vec<(String, char, char)> {
+        changes(dir).into_iter().map(|c| (c.path, c.index, c.tree)).collect()
+    }
+
+    #[test]
+    fn changes_keep_the_staged_and_the_unstaged_letter() {
+        let out = " M a.rs\0M  b.rs\0MM c.rs\0?? new file.txt\0R  new.rs\0old.rs\0 D e.rs\0D  f.rs\0";
+        let got: Vec<_> = parse_changes(out).into_iter().map(|c| (c.path.clone(), c.index, c.tree, c.staged(), c.unstaged())).collect();
+        assert_eq!(
+            got,
+            vec![
+                ("a.rs".to_string(), ' ', 'M', false, true),
+                ("b.rs".to_string(), 'M', ' ', true, false),
+                ("c.rs".to_string(), 'M', 'M', true, true),
+                ("new file.txt".to_string(), '?', '?', false, true),
+                ("new.rs".to_string(), 'R', ' ', true, false),
+                ("e.rs".to_string(), ' ', 'D', false, true),
+                ("f.rs".to_string(), 'D', ' ', true, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn stage_unstage_and_commit_a_file() {
+        let repo = repo();
+        let dir = repo.path();
+        put(dir, "src/a b.txt", "one\n");
+        assert_eq!(summary(dir), vec![("src/a b.txt".to_string(), '?', '?')]);
+        stage(dir, &["src/a b.txt".to_string()]).unwrap();
+        assert_eq!(summary(dir), vec![("src/a b.txt".to_string(), 'A', ' ')]);
+        unstage(dir, &["src/a b.txt".to_string()]).unwrap();
+        assert_eq!(summary(dir), vec![("src/a b.txt".to_string(), '?', '?')]);
+        stage(dir, &["src/a b.txt".to_string()]).unwrap();
+        commit(dir, "feat: add a file\n\nWith a body.").unwrap();
+        assert!(changes(dir).is_empty());
+        assert_eq!(git(dir, &["log", "-1", "--format=%s"]).unwrap().trim(), "feat: add a file");
+        // A staged edit and an unstaged edit of one file.
+        put(dir, "src/a b.txt", "two\n");
+        stage(dir, &["src/a b.txt".to_string()]).unwrap();
+        put(dir, "src/a b.txt", "three\n");
+        assert_eq!(summary(dir), vec![("src/a b.txt".to_string(), 'M', 'M')]);
+        unstage(dir, &["src/a b.txt".to_string()]).unwrap();
+        assert_eq!(summary(dir), vec![("src/a b.txt".to_string(), ' ', 'M')]);
+    }
+
+    #[test]
+    fn a_deleted_file_can_be_staged() {
+        let repo = repo();
+        let dir = repo.path();
+        put(dir, "a.txt", "x\n");
+        stage(dir, &["a.txt".to_string()]).unwrap();
+        commit(dir, "feat: add").unwrap();
+        fs::remove_file(dir.join("a.txt")).unwrap();
+        assert_eq!(summary(dir), vec![("a.txt".to_string(), ' ', 'D')]);
+        stage(dir, &["a.txt".to_string()]).unwrap();
+        assert_eq!(summary(dir), vec![("a.txt".to_string(), 'D', ' ')]);
+    }
+
+    #[test]
+    fn a_commit_without_a_message_or_without_changes_is_an_error() {
+        let repo = repo();
+        let dir = repo.path();
+        put(dir, "a.txt", "x\n");
+        stage(dir, &["a.txt".to_string()]).unwrap();
+        assert!(commit(dir, "  \n").is_err());
+        commit(dir, "feat: add").unwrap();
+        let err = commit(dir, "feat: nothing").unwrap_err();
+        assert!(err.contains("nothing"), "{err}");
+    }
+
+    #[test]
+    fn the_diff_shows_the_staged_and_the_unstaged_side() {
+        let repo = repo();
+        let dir = repo.path();
+        put(dir, "a.txt", "one\n");
+        stage(dir, &["a.txt".to_string()]).unwrap();
+        commit(dir, "feat: add").unwrap();
+        put(dir, "a.txt", "two\n");
+        stage(dir, &["a.txt".to_string()]).unwrap();
+        put(dir, "a.txt", "three\n");
+        let staged = diff(dir, "a.txt", true);
+        let unstaged = diff(dir, "a.txt", false);
+        assert!(staged.contains("-one") && staged.contains("+two") && !staged.contains("three"), "{staged}");
+        assert!(unstaged.contains("-two") && unstaged.contains("+three"), "{unstaged}");
+        put(dir, "new.txt", "fresh\n");
+        assert!(diff(dir, "new.txt", false).contains("+fresh"));
+    }
+
+    #[test]
+    fn the_log_shows_a_graph_of_the_branches() {
+        let repo = repo();
+        let dir = repo.path();
+        put(dir, "a.txt", "1\n");
+        stage(dir, &["a.txt".to_string()]).unwrap();
+        commit(dir, "feat: one").unwrap();
+        git(dir, &["switch", "-q", "-c", "topic"]).unwrap();
+        put(dir, "b.txt", "2\n");
+        stage(dir, &["b.txt".to_string()]).unwrap();
+        commit(dir, "feat: two").unwrap();
+        let lines = log(dir, 50);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines[0].graph.contains('*') && lines[0].subject == "feat: two", "{lines:?}");
+        assert!(lines[0].refs.contains("topic"), "{lines:?}");
+        assert_eq!(lines[1].subject, "feat: one");
+        assert_eq!(lines[0].hash.len(), 7);
+    }
+
+    #[test]
+    fn a_job_answers_with_the_new_list_of_changes() {
+        let repo = repo();
+        let dir = repo.path();
+        put(dir, "a.txt", "x\n");
+        let done = do_op(dir, Op::Stage(vec!["a.txt".into()]));
+        assert!(done.error.is_none() && done.changed);
+        assert_eq!(done.changes.unwrap()[0].index, 'A');
+        let done = do_op(dir, Op::Commit("feat: add".into()));
+        assert_eq!(done.note.split_once(' ').unwrap().1, "feat: add");
+        assert!(done.changes.unwrap().is_empty());
+        let done = do_op(dir, Op::Commit("feat: again".into()));
+        assert!(done.error.is_some() && !done.changed);
+        assert_eq!(do_op(dir, Op::Log).log.unwrap().len(), 1);
     }
 }

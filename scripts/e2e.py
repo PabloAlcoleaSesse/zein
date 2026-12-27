@@ -475,6 +475,8 @@ if shutil.which("gopls") and shutil.which("go"):
     check("LSP: F2 shows information", b"func helper(x int) int" in plain(o), True)
     session({"main.go": GOSRC}, [4, CTRL("g"), b"11", ENTER, b"\x1b[F", ENTER, b"fmt.Printl", b"\x00", 1, ENTER, SAVE], cwd=GO)
     check("LSP: Ctrl+Space completes the word", "\tfmt.Println\n}" in open(os.path.join(GO, "main.go")).read(), True)
+    session({"main.go": GOSRC}, [4, CTRL("g"), b"11", ENTER, b"\x1b[F", ENTER, b"fmt.", 1, b"Printl", ENTER, SAVE], cwd=GO)
+    check("LSP: completions open and filter while typing", "\tfmt.Println\n}" in open(os.path.join(GO, "main.go")).read(), True)
     session({"main.go": GOSRC}, [4, F8, b"X", SAVE], cwd=GO)
     check("LSP: F8 goes to the problem", open(os.path.join(GO, "main.go")).read().splitlines()[9], '\tvar y int = X"not a number"')
     o = session({"h.rs": "fn main() {}\n"}, [1], env={"PATH": "/usr/bin:/bin"})
@@ -541,6 +543,31 @@ check("Frame: off by default", "╭" in text or "╰" in text, False)
 open(os.path.join(FR, "cfg", "zein", "config.toml"), "w").write("frame = true\n")
 text = "\n".join(screen(session({"f.txt": "x\n"}, [], cwd=FR, env=frenv)))
 check("Frame: the files and the editor have separate frames", all(text.count(c) == 2 for c in "╭╮╰╯"), True)
+# The Git views: stage and commit from the sidebar, and read the diff and the graph in the full view.
+GC = os.path.join(WORK, "gitview")
+os.makedirs(os.path.join(GC, "cfg"))
+gcenv = {"XDG_CONFIG_HOME": os.path.join(GC, "cfg"), "XDG_STATE_HOME": os.path.join(GC, "state")}
+def gc(*a):
+    return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *a], cwd=GC, capture_output=True, text=True).stdout.strip()
+gc("init", "-q")
+open(os.path.join(GC, "a.txt"), "w").write("original\n")
+gc("add", "a.txt"); gc("commit", "-qm", "chore: start")
+ALT_G, ALT_SHIFT_G = b"\x1bg", b"\x1bG"
+gcenv["GIT_AUTHOR_NAME"] = gcenv["GIT_COMMITTER_NAME"] = "t"
+gcenv["GIT_AUTHOR_EMAIL"] = gcenv["GIT_COMMITTER_EMAIL"] = "t@t"
+files = {"a.txt": "changed\n", "b.txt": "fresh\n"}
+text = "\n".join(screen(session(files, [ALT_G, 1.0], cwd=GC, env=gcenv)))
+check("Git view: Alt+G shows the changes in the sidebar", "Changes (2)" in text and "a.txt" in text and "b.txt" in text and "Message" in text, True)
+text = "\n".join(screen(session(files, [ALT_SHIFT_G, 1.0], cwd=GC, env=gcenv)))
+check("Git view: the full view shows the diff of the selected file", "Source control" in text and "-original" in text and "+changed" in text, True)
+text = "\n".join(screen(session(files, [ALT_SHIFT_G, b"g", 1.0], cwd=GC, env=gcenv)))
+check("Git view: g shows the commit graph", "chore: start" in text and "-original" not in text, True)
+session(files, [ALT_G, 0.5, b" ", 1.0], cwd=GC, env=gcenv)
+check("Git view: Space stages the selected file", gc("diff", "--cached", "--name-only"), "a.txt")
+session(files, [ALT_G, 0.5, b"c", b"feat: change a", ENTER, 1.5], cwd=GC, env=gcenv)
+check("Git view: Enter in the message box commits the staged file", gc("log", "-1", "--format=%s"), "feat: change a")
+check("Git view: the commit holds only the staged file", gc("show", "--name-only", "--format=", "HEAD"), "a.txt")
+check("Git view: the other file stays untracked", "?? b.txt" in gc("status", "--porcelain").splitlines(), True)
 # File safety and display checks.
 H = os.path.join(WORK, "harden")
 os.makedirs(os.path.join(H, "cfg", "zein"))

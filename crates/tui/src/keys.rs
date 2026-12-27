@@ -50,6 +50,9 @@ pub(super) enum Cmd {
     Split,
     NextPane,
     ClosePane,
+    Changes,
+    CommitView,
+    Graph,
 }
 
 /// Every command with its name and key. The palette shows this list.
@@ -96,6 +99,9 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
     (Cmd::Split, "Split the editor", "Ctrl+O"),
     (Cmd::NextPane, "Move to the next pane", "F6"),
     (Cmd::ClosePane, "Close the pane", ""),
+    (Cmd::Changes, "Git: show the changes in the sidebar", "Alt+G"),
+    (Cmd::CommitView, "Git: open the commit view", "Alt+Shift+G"),
+    (Cmd::Graph, "Git: show the commit graph", ""),
     (Cmd::Theme, "Switch theme", ""),
     (Cmd::Tutorial, "Open the tutorial", ""),
     (Cmd::Quit, "Quit", "Ctrl+Q"),
@@ -153,6 +159,7 @@ fn key_cmd(k: &KeyEvent) -> Option<Cmd> {
         KeyCode::F(6) => Cmd::NextPane,
         KeyCode::F(12) => Cmd::Definition,
         KeyCode::BackTab => Cmd::Unindent,
+        KeyCode::Char(c @ ('g' | 'G')) if alt && !ctrl => if c == 'G' || shift { Cmd::CommitView } else { Cmd::Changes },
         KeyCode::Char('r') if alt && !ctrl => Cmd::Regex,
         KeyCode::Char('m') if alt && !ctrl => Cmd::Read,
         KeyCode::Char('n') if alt && !ctrl => Cmd::NewFile,
@@ -229,6 +236,9 @@ impl App {
             return;
         }
 
+        if self.focus == Focus::Sidebar && self.source.side {
+            return self.source_key(k);
+        }
         if self.focus == Focus::Sidebar {
             match k.code {
                 KeyCode::Up => self.sel = self.sel.saturating_sub(1),
@@ -240,12 +250,19 @@ impl App {
             return;
         }
 
+        if let KeyCode::Char(c) = k.code
+            && !ctrl
+            && !alt
+        {
+            self.type_editor_char(c);
+            self.maybe_auto_complete(c);
+            return;
+        }
+        self.cancel_completion();
         let page = self.edit_area.height.max(1) as usize;
-        let (unit, pairs) = (self.cfg.indent_unit(), self.cfg.auto_pairs);
+        let unit = self.cfg.indent_unit();
         let b = &mut self.doc().buf;
         match k.code {
-            KeyCode::Char(c) if !ctrl && !alt && pairs => b.type_char(c),
-            KeyCode::Char(c) if !ctrl && !alt => b.insert_str(c.encode_utf8(&mut [0; 4])),
             KeyCode::Enter => b.insert_newline(&unit),
             KeyCode::Tab if b.selected_text().is_some_and(|t| t.contains('\n')) => b.indent_lines(&unit),
             KeyCode::Tab => b.insert_str(&unit),
@@ -270,6 +287,9 @@ impl App {
     pub(super) fn run(&mut self, cmd: Cmd, armed: bool) {
         if cmd != Cmd::Save {
             self.save_confirm = None;
+        }
+        if cmd != Cmd::Complete {
+            self.cancel_completion();
         }
         if cmd.is_editor() {
             self.focus = Focus::Editor;
@@ -344,7 +364,7 @@ impl App {
             Cmd::Tutorial => self.open_tutorial(),
             Cmd::Definition => self.lsp_request(Req::Definition),
             Cmd::Hover => self.lsp_request(Req::Hover),
-            Cmd::Complete => self.lsp_request(Req::Completion),
+            Cmd::Complete => self.request_completion(zein_lsp::CompletionTrigger::Invoked, true),
             Cmd::NextProblem => self.next_problem(),
             Cmd::Split => {
                 if self.panes.len() < 4 {
@@ -411,6 +431,8 @@ impl App {
                 self.overlay = Some(Overlay::Palette(Picker::new("Command palette", items)));
             }
             Cmd::Files => self.open_picker(),
+            Cmd::Changes => self.toggle_changes(),
+            Cmd::CommitView | Cmd::Graph => self.open_commit_view(cmd == Cmd::Graph),
         }
         if cmd.is_editor() {
             self.follow_cursor();
@@ -421,6 +443,7 @@ impl App {
         let (x, y) = (m.column, m.row);
         self.confirm = false;
         self.save_confirm = None;
+        self.cancel_completion();
         match m.kind {
             MouseEventKind::Down(MouseButton::Left) => {
                 let right = self.cfg.sidebar_right;
@@ -430,7 +453,9 @@ impl App {
                 } else if self.sidebar && self.side_area.contains(x, y) {
                     self.focus = Focus::Sidebar;
                     let i = self.side_off + (y - self.side_area.y) as usize;
-                    if i < self.tree.len() {
+                    if self.source.side {
+                        self.source_side_click((y - self.side_area.y) as usize, x);
+                    } else if i < self.tree.len() {
                         self.sel = i;
                         self.activate(i);
                     }

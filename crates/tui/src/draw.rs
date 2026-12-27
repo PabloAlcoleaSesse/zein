@@ -153,6 +153,7 @@ impl App {
             let at = |k| (u32::from(space) * u32::from(k) / u32::from(n)) as u16;
             Rect::new(column.x + at(i) + i, top, at(i + 1) - at(i), height)
         }).collect();
+        let side_rows = if self.source.side && rows > 3 { Some(self.source_side(rows)) } else { None };
         let area = self.pane_rects[self.pane];
         let resized = area != self.edit_area;
         self.edit_area = area;
@@ -168,7 +169,7 @@ impl App {
         let tab_icons: Vec<_> = self.docs.iter().map(|doc| if icons { icons::file_color(&doc.name()) } else { Color::Reset }).collect();
         let target = self.target.clone().or_else(|| icons::targets(d.buf.path.as_deref(), &self.root).into_iter().next());
         let target = target.map(|t| ellipsis(&t.label, 24));
-        let files: Vec<_> = self.tree.iter().enumerate().skip(self.side_off).take(rows).map(|(i, n)| {
+        let files: Vec<_> = if let Some(rows) = side_rows { rows } else { self.tree.iter().enumerate().skip(self.side_off).take(rows).map(|(i, n)| {
             let name = n.path.file_name().unwrap_or_default().to_string_lossy();
             let icon = match (self.cfg.icons, n.dir, n.open) {
                 (true, true, true) => icons::FOLDER_OPEN,
@@ -194,7 +195,7 @@ impl App {
                 (true, false) => icons::file_color(&name),
             };
             json!({"text": ellipsis(&label, (self.side_area.width as usize).saturating_sub(2 * n.depth)), "depth": n.depth, "fg": fg, "iconFg": icon_fg, "selected": i == self.sel})
-        }).collect();
+        }).collect() };
         let (l, c) = d.buf.line_col();
         let problem = d.diags.iter().find(|g| g.line <= l && l <= g.end_line).and_then(|g| g.message.lines().next());
         let note = if self.msg.is_empty() { problem.unwrap_or("") } else { &self.msg };
@@ -204,7 +205,7 @@ impl App {
         let blank = self.docs.len() == 1 && d.buf.path.is_none() && !d.buf.is_dirty() && d.buf.len_chars() == 0;
         json!({
             "theme":self.cfg.theme, "overlay":overlay,
-            "project":project_name(&self.root), "target":target, "icons":self.cfg.icons,
+            "project":project_name(&self.root), "sideTitle":if self.source.side && rows > 3 { format!("Changes {}", self.branch) } else { String::new() }, "target":target, "icons":self.cfg.icons,
             "pad":pad, "frame":frame > 0, "markdown":d.buf.path.as_deref().is_some_and(super::read::is_markdown), "tabs":tabs, "tabIcons":tab_icons, "active":self.active, "column":column, "side":self.side_area, "files":files,
             "sidebarFocus":self.focus == Focus::Sidebar, "panes":panes, "blank":blank,
             "path":breadcrumb(d.buf.path.as_deref(), &self.root).join(" › "),

@@ -219,7 +219,7 @@ func (m *model) mouse(msg tea.MouseMsg) event {
 			e.Delta = -1
 		}
 		if overlay != nil {
-			if overlay.Kind != "picker" && overlay.Kind != "complete" && overlay.Kind != "settings" {
+			if overlay.Kind != "picker" && overlay.Kind != "complete" && overlay.Kind != "settings" && overlay.Kind != "source" {
 				return event{}
 			}
 		} else if m.state.Menu == nil {

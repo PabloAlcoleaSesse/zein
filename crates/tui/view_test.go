@@ -1,6 +1,7 @@
 package main
 
 import (
+	"image"
 	"image/color"
 	"strings"
 	"testing"
@@ -452,5 +453,123 @@ func TestPathLineStartsWhereTheTextStarts(t *testing.T) {
 	row := screen(&m)[4]
 	if at := strings.Index(row, "a.md"); at != 10+6 {
 		t.Fatalf("path at column %d: %q", at, row)
+	}
+}
+
+func sourceModel() *model {
+	m := &model{width: 100, height: 20}
+	m.state.Overlay = &dialog{
+		Kind: "source", Title: "Source control   main", RowsCount: 16, Count: 3,
+		List: []srcRow{
+			{Kind: "head", Text: "Staged (1)"},
+			{Kind: "file", Status: "M", Text: "src/a.rs", Staged: true, Selected: true, Index: 1},
+			{Kind: "head", Text: "Changes (1)"},
+			{Kind: "file", Status: "U", Text: "new.txt", Index: 3},
+		},
+		Diff:      []string{"diff --git a/src/a.rs b/src/a.rs", "@@ -1 +1 @@", "-old", "+new"},
+		DiffTitle: "src/a.rs  (staged)", Query: "feat: x", Field: 1,
+	}
+	return m
+}
+
+func TestSourceViewShowsTheListTheDiffAndTheMessage(t *testing.T) {
+	m := sourceModel()
+	rows := screen(m)
+	all := strings.Join(rows, "\n")
+	for _, want := range []string{"Source control   main", "Changes", "Graph", "Staged (1)", "src/a.rs", "new.txt", "src/a.rs  (staged)", "-old", "+new", "feat: x"} {
+		if !strings.Contains(all, want) {
+			t.Fatalf("missing %q:\n%s", want, all)
+		}
+	}
+	if !strings.Contains(rows[len(rows)-3], "feat: x") {
+		t.Fatalf("the message box is the third row from the bottom: %q", rows[len(rows)-3])
+	}
+}
+
+func TestSourceViewColoursTheDiffLines(t *testing.T) {
+	m := sourceModel()
+	th := &m.state.Theme
+	th.GitAdded, th.Error = rgb(1, 200, 1), rgb(200, 1, 1)
+	raw := m.View().Content
+	for _, want := range []string{"38;2;1;200;1", "38;2;200;1;1"} {
+		if !strings.Contains(raw, want) {
+			t.Fatalf("no colour %s", want)
+		}
+	}
+}
+
+func TestSourceViewClicksSelectToggleAndCommit(t *testing.T) {
+	m := sourceModel()
+	screen(m)
+	var at = func(text string) image.Point {
+		for y, r := range strings.Split(ansi.Strip(m.View().Content), "\n") {
+			if x := strings.Index(r, text); x >= 0 {
+				return image.Pt(x, y)
+			}
+		}
+		t.Fatalf("no %q", text)
+		return image.Point{}
+	}
+	if e := m.hit(at("new.txt")); e.Kind != "source" || e.Text != "row" || e.Index != 3 {
+		t.Fatalf("row: %+v", e)
+	}
+	row := at("new.txt")
+	if e := m.hit(image.Pt(1, row.Y)); e.Text != "toggle" || e.Index != 3 {
+		t.Fatalf("toggle: %+v", e)
+	}
+	if e := m.hit(at("Graph")); e.Text != "view" || e.Index != 1 {
+		t.Fatalf("view: %+v", e)
+	}
+	if e := m.hit(at("Commit")); e.Text != "commit" {
+		t.Fatalf("commit: %+v", e)
+	}
+	if e := m.hit(at("feat: x")); e.Text != "message" {
+		t.Fatalf("message: %+v", e)
+	}
+}
+
+func TestSourceViewShowsTheGraph(t *testing.T) {
+	m := sourceModel()
+	d := m.state.Overlay
+	d.ShowGraph = true
+	d.Graph = []graphRow{
+		{Graph: "* ", Hash: "abc1234", Refs: "HEAD -> main", Subject: "feat: two", Author: "Ana", When: "2 hours ago"},
+		{Graph: "* ", Hash: "def5678", Subject: "feat: one", Author: "Ana", When: "3 hours ago"},
+	}
+	all := strings.Join(screen(m), "\n")
+	for _, want := range []string{"* abc1234", "HEAD -> main", "feat: two", "def5678", "3 hours ago"} {
+		if !strings.Contains(all, want) {
+			t.Fatalf("missing %q:\n%s", want, all)
+		}
+	}
+	if strings.Contains(all, "+new") {
+		t.Fatal("the diff is hidden in the graph view")
+	}
+}
+
+func TestSidebarHeaderUsesTheSideTitleAndHasASwitch(t *testing.T) {
+	m := model{width: 60, height: 24}
+	m.state.Pad = 1
+	m.state.Column = rect{X: 31, Width: 28}
+	m.state.Side = rect{Width: 30, Height: 10, Y: 5}
+	m.state.Project, m.state.SideTitle = "proj", "Changes main"
+	rows := screen(&m)
+	if !strings.Contains(rows[3], "Changes main") || strings.Contains(rows[3], "proj") || !strings.Contains(rows[3], "±") {
+		t.Fatalf("header: %q", rows[3])
+	}
+}
+
+func TestCompletionPopupDoesNotCoverTheCursorLine(t *testing.T) {
+	rows := make([][2]string, 12)
+	for i := range rows {
+		rows[i] = [2]string{"item", "fn()"}
+	}
+	m := model{width: 80, height: 24}
+	cursor := [2]int{20, 12}
+	m.state.Panes = []pane{{Area: rect{X: 0, Y: 2, Width: 80, Height: 21}, Cursor: &cursor}}
+	m.state.Overlay = &dialog{Kind: "complete", Rows: rows}
+	screen(&m)
+	if m.popup.Min.Y <= cursor[1] && cursor[1] < m.popup.Max.Y {
+		t.Fatalf("completion popup %v covers cursor row %d", m.popup, cursor[1])
 	}
 }

@@ -75,6 +75,7 @@ impl Event {
                 app.select_tab(self.index);
                 app.close_tab(self.index, armed);
             }
+            "source" => app.source_click(&self.text, self.index),
             "settings" => app.run(Cmd::Settings, false),
             "read" => app.run(Cmd::Read, false),
             "context" => app.context_menu(self.x, self.y),
@@ -92,6 +93,10 @@ impl Event {
                 if app.start.is_some() || app.overlay.is_some() {
                     let key = if self.delta > 0 { KeyCode::Down } else { KeyCode::Up };
                     app.on_key(KeyEvent::new(key, KeyModifiers::NONE));
+                } else if app.side_area.contains(self.x, self.y) && app.source.side {
+                    for _ in 0..self.delta.unsigned_abs() {
+                        app.source_key(KeyEvent::new(if self.delta > 0 { KeyCode::Down } else { KeyCode::Up }, KeyModifiers::NONE));
+                    }
                 } else if app.side_area.contains(self.x, self.y) {
                     app.focus = Focus::Sidebar;
                     app.sel = app.sel.saturating_add_signed(self.delta).min(app.tree.len().saturating_sub(1));
