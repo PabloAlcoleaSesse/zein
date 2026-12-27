@@ -62,7 +62,11 @@ pub enum Class {
     Escape,
     Comment,
     Function,
+    /// A method: a call on a value, or a function inside a class or an `impl`.
+    Method,
     Type,
+    /// A library, a package or a namespace.
+    Module,
     Number,
     Constant,
     Operator,
@@ -87,7 +91,8 @@ const NAMES: &[(&str, Class)] = &[
     ("string.escape", Class::Escape),
     ("function.builtin", Class::Function),
     ("function.macro", Class::Function),
-    ("function.method", Class::Function),
+    ("function.method", Class::Method),
+    ("method", Class::Method),
     ("function", Class::Function),
     ("keyword", Class::Keyword),
     ("label", Class::Attribute),
@@ -98,7 +103,8 @@ const NAMES: &[(&str, Class)] = &[
     ("text.reference", Class::Link),
     ("markup.raw", Class::String),
     ("text.literal", Class::String),
-    ("module", Class::Type),
+    ("module", Class::Module),
+    ("namespace", Class::Module),
     ("number", Class::Number),
     ("operator", Class::Operator),
     ("property", Class::Property),
@@ -115,6 +121,38 @@ const NAMES: &[(&str, Class)] = &[
     ("variable.parameter", Class::Variable),
     ("variable", Class::Variable),
 ];
+
+/// Patterns that we add after the query of the grammar. The grammars leave out the methods
+/// and the library names, or they colour them as properties. A later pattern wins.
+fn extra(lang: Lang) -> &'static str {
+    match lang {
+        Lang::Rust => r#"
+((scoped_identifier path: (identifier) @module) (#match? @module "^[a-z_]"))
+((scoped_identifier path: (scoped_identifier name: (identifier) @module)) (#match? @module "^[a-z_]"))
+((scoped_use_list path: (identifier) @module) (#match? @module "^[a-z_]"))
+((scoped_use_list path: (scoped_identifier name: (identifier) @module)) (#match? @module "^[a-z_]"))
+(call_expression function: (field_expression field: (field_identifier) @method))
+(impl_item body: (declaration_list (function_item name: (identifier) @method)))
+"#,
+        Lang::Python => r#"
+(import_statement name: (dotted_name (identifier) @module))
+(import_statement name: (aliased_import name: (dotted_name (identifier) @module)))
+(import_from_statement module_name: (dotted_name (identifier) @module))
+(call function: (attribute attribute: (identifier) @method))
+(class_definition body: (block (function_definition name: (identifier) @method)))
+"#,
+        Lang::Go => r#"
+(package_clause (package_identifier) @module)
+(call_expression function: (selector_expression field: (field_identifier) @method))
+(method_declaration name: (field_identifier) @method)
+"#,
+        Lang::JavaScript | Lang::TypeScript | Lang::Tsx => r#"
+(call_expression function: (member_expression property: (property_identifier) @method))
+(method_definition name: (property_identifier) @method)
+"#,
+        _ => "",
+    }
+}
 
 fn build(lang: Lang) -> Option<HighlightConfiguration> {
     let (language, query): (Language, String) = match lang {
@@ -171,6 +209,7 @@ fn build(lang: Lang) -> Option<HighlightConfiguration> {
             tree_sitter_md::HIGHLIGHT_QUERY_BLOCK.into(),
         ),
     };
+    let query = format!("{query}\n{}", extra(lang));
     let mut config = HighlightConfiguration::new(language, lang.name(), &query, "", "").ok()?;
     config.configure(&NAMES.iter().map(|n| n.0).collect::<Vec<_>>());
     Some(config)

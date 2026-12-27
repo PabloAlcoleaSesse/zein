@@ -81,3 +81,47 @@ fn bad_input_does_not_panic() {
     classes(Lang::Rust, "fn ((( \"unterminated");
     classes(Lang::Json, "\u{0}\u{1}{{{");
 }
+
+fn word(lang: Lang, text: &str, line: usize, word: &str) -> Option<Class> {
+    let l = classes(lang, text);
+    let col = text.lines().nth(line)?.find(word)?;
+    l[line].iter().rev().find(|&&(a, b, _)| a <= col && b >= col + word.len()).map(|s| s.2)
+}
+
+#[test]
+fn rust_methods_and_libraries_have_their_own_class() {
+    let code = "use std::collections::HashMap;\nfn main() {\n    let s = std::fs::read_to_string(p);\n    obj.method(x);\n}\nimpl Foo { fn bar(&self) {} }\n";
+    assert_eq!(word(Lang::Rust, code, 0, "std"), Some(Class::Module));
+    assert_eq!(word(Lang::Rust, code, 0, "collections"), Some(Class::Module));
+    assert_eq!(word(Lang::Rust, code, 2, "std"), Some(Class::Module));
+    assert_eq!(word(Lang::Rust, code, 2, "fs"), Some(Class::Module));
+    assert_eq!(word(Lang::Rust, code, 2, "read_to_string"), Some(Class::Function));
+    assert_eq!(word(Lang::Rust, code, 3, "method"), Some(Class::Method));
+    assert_eq!(word(Lang::Rust, code, 5, "bar"), Some(Class::Method));
+    assert_eq!(word(Lang::Rust, code, 1, "main"), Some(Class::Function));
+}
+
+#[test]
+fn python_methods_and_imports() {
+    let code = "import os\nclass A:\n    def m(self):\n        os.path.join(a)\n        self.foo()\ndef top():\n    pass\n";
+    assert_eq!(word(Lang::Python, code, 0, "os"), Some(Class::Module));
+    assert_eq!(word(Lang::Python, code, 2, "m"), Some(Class::Method));
+    assert_eq!(word(Lang::Python, code, 3, "join"), Some(Class::Method));
+    assert_eq!(word(Lang::Python, code, 4, "foo"), Some(Class::Method));
+    assert_eq!(word(Lang::Python, code, 5, "top"), Some(Class::Function));
+}
+
+#[test]
+fn go_methods_and_packages() {
+    let code = "package main\nfunc (s *S) M() {\n    fmt.Println(1)\n    s.run()\n}\n";
+    assert_eq!(word(Lang::Go, code, 0, "main"), Some(Class::Module));
+    assert_eq!(word(Lang::Go, code, 1, "M"), Some(Class::Method));
+    assert_eq!(word(Lang::Go, code, 2, "Println"), Some(Class::Method));
+    assert_eq!(word(Lang::Go, code, 3, "run"), Some(Class::Method));
+}
+
+#[test]
+fn javascript_methods() {
+    let code = "class A { m() { this.run(); } }\n";
+    assert_eq!(word(Lang::JavaScript, code, 0, "run"), Some(Class::Method));
+}

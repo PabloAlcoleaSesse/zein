@@ -52,7 +52,9 @@ const CLASSES: &[(&str, Class)] = &[
     ("escape", Class::Escape),
     ("comment", Class::Comment),
     ("function", Class::Function),
+    ("method", Class::Method),
     ("type", Class::Type),
+    ("module", Class::Module),
     ("number", Class::Number),
     ("constant", Class::Constant),
     ("operator", Class::Operator),
@@ -146,6 +148,8 @@ impl Theme {
             (Class::Escape, Color::Indexed(6)),
             (Class::Comment, Color::Indexed(8)),
             (Class::Function, Color::Indexed(4)),
+            (Class::Method, Color::Indexed(12)),
+            (Class::Module, Color::Indexed(14)),
             (Class::Type, Color::Indexed(3)),
             (Class::Number, Color::Indexed(3)),
             (Class::Constant, Color::Indexed(3)),
@@ -188,6 +192,8 @@ impl Theme {
             (Class::Escape, 0x56b6c2),
             (Class::Comment, 0x7f848e),
             (Class::Function, 0x61afef),
+            (Class::Method, 0x4fb4d8),
+            (Class::Module, 0x4ec9b0),
             (Class::Type, 0xe5c07b),
             (Class::Number, 0xd19a66),
             (Class::Constant, 0xd19a66),
@@ -230,6 +236,8 @@ impl Theme {
             (Class::Escape, 0x0184bc),
             (Class::Comment, 0x8a8f99),
             (Class::Function, 0x4078f2),
+            (Class::Method, 0x0a7aa5),
+            (Class::Module, 0x0e8a73),
             (Class::Type, 0xb76b01),
             (Class::Number, 0x986801),
             (Class::Constant, 0x986801),
@@ -456,6 +464,20 @@ fn parse_color(v: &str) -> Option<Color> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_coloured_themes_colour_methods_and_libraries() {
+        for name in ["terminal", "zein-dark", "zein-light"] {
+            let t = Theme::by_name(name).unwrap();
+            for class in [Class::Method, Class::Module] {
+                assert!(t.syntax(class).is_some(), "{name} has no colour for {class:?}");
+            }
+        }
+        assert!(Theme::by_name("mono").unwrap().syntax(Class::Method).is_none());
+        let (c, w) = Config::parse("[colors]\nmethod = \"#112233\"\nmodule = \"#445566\"\n");
+        assert!(w.is_empty(), "{w:?}");
+        assert!(c.theme.syntax(Class::Method) == Some(rgb(0x112233)) && c.theme.syntax(Class::Module) == Some(rgb(0x445566)));
+    }
 
     #[test]
     fn defaults() {
