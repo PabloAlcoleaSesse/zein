@@ -176,6 +176,7 @@ pub(super) enum Overlay {
     Complete(Completions),
     Recovery,
     Source,
+    Targets(Box<super::run_menu::TargetsUi>),
 }
 
 impl App {
@@ -328,6 +329,9 @@ impl App {
         }
         if matches!(self.overlay, Some(Overlay::Source)) {
             return self.source_key(k);
+        }
+        if matches!(self.overlay, Some(Overlay::Targets(_))) {
+            return self.targets_key(k);
         }
         if ctrl && k.code == KeyCode::Char('v') && matches!(self.overlay, Some(Overlay::Find(_))) {
             return self.paste(&self.clip.clone());
@@ -513,7 +517,7 @@ impl App {
                     self.find_step(forward);
                 }
             }
-            Some(Overlay::Recovery) | None => {}
+            Some(Overlay::Recovery | Overlay::Targets(_)) | None => {}
         }
     }
 
@@ -556,6 +560,12 @@ impl App {
                 self.cancel_completion();
             }
             Some(Overlay::Settings(_) | Overlay::Menu(_) | Overlay::Info(_) | Overlay::Recovery | Overlay::Source) => return,
+            Some(Overlay::Targets(ui)) => {
+                if let Some(text) = ui.edit.as_mut().and_then(|e| e.input.as_mut()) {
+                    text.push_str(line);
+                }
+                return;
+            }
             Some(Overlay::Goto(_)) => return,
             None => {}
         }
@@ -574,6 +584,7 @@ impl App {
                 Overlay::Menu(m) if row < m.rows.len() => m.sel = row,
                 Overlay::Search(s) if row < s.hits.len() => s.sel = row,
                 Overlay::Complete(c) if row < c.hits.len() => c.sel = row,
+                Overlay::Targets(ui) => ui.select(row),
                 _ => return,
             }
         } else if let Some(start) = &mut self.start {
@@ -606,6 +617,7 @@ impl App {
                 json!({"kind":"menu","rows":rows,"selected":m.sel,"offset":offset,"x":x,"y":y})
             }
             Some(Overlay::Source) => self.source_dialog(width, height),
+            Some(Overlay::Targets(ui)) => ui.dialog(height),
             Some(Overlay::Palette(p) | Overlay::Files(p)) => {
                 let shown = height.saturating_sub(7).clamp(1, 12) as usize;
                 let offset = (p.sel + 1).saturating_sub(shown);

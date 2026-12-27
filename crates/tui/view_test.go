@@ -573,3 +573,37 @@ func TestCompletionPopupDoesNotCoverTheCursorLine(t *testing.T) {
 		t.Fatalf("completion popup %v covers cursor row %d", m.popup, cursor[1])
 	}
 }
+
+func TestSettingsDialogCanHaveItsOwnSubtitleAndHint(t *testing.T) {
+	show := func(d *dialog) string {
+		m := model{width: 100, height: 30}
+		m.state.Overlay = d
+		return ansi.Strip(m.View().Content)
+	}
+	rows := [][2]string{{"cargo run", "Detected"}}
+	plain := show(&dialog{Kind: "settings", Title: "Settings", Rows: rows})
+	if !strings.Contains(plain, "This session") || !strings.Contains(plain, "Enter Change") {
+		t.Fatal("the default subtitle and hint must stay")
+	}
+	custom := show(&dialog{Kind: "settings", Title: "Run targets", Sub: "Project targets", Hint: "E Edit   N New", Rows: rows})
+	if !strings.Contains(custom, "Project targets") || !strings.Contains(custom, "E Edit   N New") || strings.Contains(custom, "This session") {
+		t.Fatalf("the dialog must show its own texts:\n%s", custom)
+	}
+}
+
+func TestRunCommandHasTheEnvironmentAndTheFolder(t *testing.T) {
+	cmd := runCommand("make", []string{"all"}, []string{"A=1"}, "/tmp")
+	if cmd.Dir != "/tmp" || cmd.Args[0] != "make" || cmd.Args[1] != "all" {
+		t.Fatalf("got %+v", cmd)
+	}
+	found := false
+	for _, e := range cmd.Env {
+		found = found || e == "A=1"
+	}
+	if !found || len(cmd.Env) < 2 {
+		t.Fatal("the command must keep the environment and add the variables")
+	}
+	if plain := runCommand("make", nil, nil, ""); plain.Env != nil || plain.Dir != "" {
+		t.Fatal("without variables and folder the command stays plain")
+	}
+}

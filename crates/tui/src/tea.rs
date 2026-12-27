@@ -123,6 +123,10 @@ pub(super) fn run(app: &mut App) -> io::Result<()> {
     Ok(())
 }
 
+fn parse_event(line: &str) -> Option<Event> {
+    serde_json::from_str(line).ok()
+}
+
 fn serve(app: &mut App, editor: UnixStream) -> io::Result<()> {
     let mut stream = BufReader::new(editor);
     let mut size = (80, 24);
@@ -131,7 +135,8 @@ fn serve(app: &mut App, editor: UnixStream) -> io::Result<()> {
     loop {
         line.clear();
         if stream.read_line(&mut line)? == 0 { break; }
-        let event: Event = serde_json::from_str(&line)?;
+        // A line that is not an event is skipped. The editor must not stop because of it.
+        let Some(event) = parse_event(&line) else { continue };
         if event.kind == "resize" { size = (event.x, event.y); }
         event.apply(app);
         if !first { app.tick(); }
@@ -148,8 +153,10 @@ fn serve(app: &mut App, editor: UnixStream) -> io::Result<()> {
             view["wait"] = (wait.as_millis().max(1) as u64).into();
         }
         if std::mem::take(&mut app.copy) { view["copy"] = app.clip.clone().into(); }
-        if let Some((program, args, pause)) = app.run_request.take() {
-            view["run"] = serde_json::json!({"program":program,"args":args,"pause":pause});
+        if let Some(run) = app.run_request.take() {
+            let env: Vec<String> = run.env.iter().map(|(k, v)| format!("{k}={v}")).collect();
+            let dir = run.dir.map(|d| d.display().to_string()).unwrap_or_default();
+            view["run"] = serde_json::json!({"program":run.program,"args":run.args,"pause":run.pause,"env":env,"dir":dir});
         }
         let mut bytes = serde_json::to_vec(&view)?;
         bytes.push(b'\n');
@@ -162,4 +169,17 @@ fn serve(app: &mut App, editor: UnixStream) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bad_line_is_not_an_event() {
+        assert!(parse_event("not json").is_none());
+        assert!(parse_event("{\"Kind\": 5}").is_none());
+        assert!(parse_event("").is_none());
+        assert_eq!(parse_event("{\"Kind\":\"focus\"}").map(|e| e.kind), Some("focus".to_string()));
+    }
 }

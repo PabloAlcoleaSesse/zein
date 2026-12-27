@@ -11,12 +11,15 @@ mod keys;
 mod lsp;
 mod menu;
 mod overlay;
+mod owner;
 mod recent;
 mod read;
 mod recovery;
+mod run_menu;
 mod session;
 mod source;
 mod start;
+mod targets;
 mod width;
 
 use config::Config;
@@ -40,6 +43,8 @@ struct Doc {
     buf: Buffer,
     saving: bool,
     checking: bool,
+    /// The last check of the file on disk failed. The timer does not repeat it.
+    check_failed: bool,
     recovery_source: Option<PathBuf>,
     backup_version: Option<u64>,
     backing_up: bool,
@@ -64,7 +69,7 @@ impl Doc {
     fn new(buf: Buffer) -> Self {
         let id = NEXT_DOC.fetch_add(1, Ordering::Relaxed);
         let now = Instant::now();
-        Self { id, buf, saving: false, checking: false, recovery_source: None, backup_version: None, backing_up: false, sx: 0, sy: 0, hl: None, hl_sent: None, hl_done: None, marks: HashMap::new(), git_stale: true, git_version: 0, git_edit: now, git_working: false, lsp_opened: false, lsp_sent: None, lsp_seen: 0, lsp_edit: now, diags: vec![] }
+        Self { id, buf, saving: false, checking: false, check_failed: false, recovery_source: None, backup_version: None, backing_up: false, sx: 0, sy: 0, hl: None, hl_sent: None, hl_done: None, marks: HashMap::new(), git_stale: true, git_version: 0, git_edit: now, git_working: false, lsp_opened: false, lsp_sent: None, lsp_seen: 0, lsp_edit: now, diags: vec![] }
     }
     fn lang(&self) -> Option<Lang> {
         self.buf.path.as_deref().and_then(lang_for_path)
@@ -160,6 +165,11 @@ struct App {
     recoveries: VecDeque<recovery::Entry>,
     restoring: bool,
     next_backup: Instant,
+    next_poll: Instant,
+    side_id: String,
+    side_file: Option<PathBuf>,
+    side_was_shown: bool,
+    next_side: Instant,
     quit: bool,
     copy: bool,
     clip: String, // internal clipboard. The system clipboard is the fallback for paste only.
@@ -186,8 +196,11 @@ struct App {
     find_regex: bool, // Find uses regular expressions
     switch_to: Option<PathBuf>, // quit, and open this folder as the project
     start: Option<start::Start>, // the start menu, while it shows
-    run_request: Option<(String, Vec<String>, bool)>, // program, arguments, wait for Enter at the end
-    target: Option<icons::RunTarget>, // what the run button starts
+    run_request: Option<targets::Run>,
+    target: Option<targets::Target>, // what the run button starts
+    target_default: Option<targets::Target>, // the first target of the list, if the user chose none
+    target_for: Option<Option<PathBuf>>,     // the file that `target_default` is for
+    target_stale: bool,
     branch: String, // the Git branch, or empty
     terminal_bg: Option<(u8, u8, u8)>, // the background of the terminal, if it told us
     side_area: Rect,
@@ -219,6 +232,11 @@ impl App {
             recoveries: VecDeque::new(),
             restoring: false,
             next_backup: Instant::now(),
+            next_poll: Instant::now() + disk::POLL,
+            side_id: owner::new_id(),
+            side_file: owner::path_for(&std::env::current_dir().unwrap_or_default()),
+            side_was_shown: false,
+            next_side: Instant::now(),
             quit: false,
             clip: String::new(),
             copy: false,
@@ -247,6 +265,9 @@ impl App {
             start: None,
             run_request: None,
             target: None,
+            target_default: None,
+            target_for: None,
+            target_stale: false,
             branch: String::new(),
             terminal_bg: None,
             side_area: Rect::default(),
@@ -557,7 +578,7 @@ impl App {
                 d.buf.track_text_changes();
             }
             (d.lsp_opened, d.lsp_sent) = (true, Some(version));
-        } else if d.lsp_sent != Some(version) && (now || d.lsp_edit.elapsed() >= Duration::from_millis(150)) {
+        } else if d.lsp_sent != Some(version) && (now || d.lsp_edit.elapsed() >= sync_delay(c.sync_kind(), d.buf.line_count())) {
             match c.sync_kind() {
                 SyncKind::Incremental => {
                     if let Some(change) = d.buf.take_text_change() {
@@ -836,7 +857,9 @@ impl App {
 
     /// Collect the new highlights. Ask the worker for the active tab if its text changed.
     fn tick(&mut self) {
+        self.refresh_default_target();
         self.tick_disk();
+        self.tick_sidebar();
         self.tick_lsp();
         for done in self.worker.results() {
             if let Some(d) = self.docs.iter_mut().find(|d| d.id == done.doc)
@@ -935,7 +958,7 @@ impl App {
         }
         // A server can send problems at any time.
         let lsp = self.servers.values().any(|s| matches!(s, lsp::State::Running(_))).then_some(Duration::from_millis(100));
-        lsp.into_iter().chain(self.backup_delay()).min()
+        lsp.into_iter().chain(self.backup_delay()).chain(self.poll_delay()).chain(self.side_delay()).min()
     }
 }
 
@@ -980,12 +1003,16 @@ fn main() -> io::Result<()> {
     loop {
         let (cfg, warnings) = Config::load();
         let cwd = std::env::current_dir().unwrap_or_default();
+        session::migrate(&cwd);
         // Without file names, the editor shows the start menu for this folder.
         let remember = files.is_empty();
         let mut app = App::new(std::mem::take(&mut files), cfg);
         app.terminal_bg = std::env::var("ZEIN_BG").ok().and_then(|v| probe::parse_hex(&v));
         app.keyboard_enhanced = enhanced_keyboard();
         app.cfg.theme = app.cfg.theme.clone().tinted(app.terminal_bg);
+        // The first editor of a folder owns its session. A later editor in another pane does not save it.
+        let session_lock = remember.then(|| session::lock(&cwd)).flatten();
+        app.settle_sidebar();
         let had_session = remember && session::Session::load(&cwd).is_some();
         if remember && from_menu {
             // The user chose this folder in the menu: show its last session, or its files.
@@ -1017,9 +1044,10 @@ fn main() -> io::Result<()> {
             recent::save(&list);
         }
         // A session that the user did not open stays for the next start.
-        if remember && !(had_session && app.docs.iter().all(|d| d.buf.path.is_none())) {
+        if session_lock.is_some() && !(had_session && app.docs.iter().all(|d| d.buf.path.is_none())) {
             app.session().save(&cwd);
         }
+        app.release_sidebar();
         let switch = app.switch_to.take();
         if res.is_ok() && app.quit && let Some(disk) = app.disk.take() {
             let sources = app.docs.into_iter().filter_map(|doc| doc.recovery_source).collect();
@@ -1031,6 +1059,30 @@ fn main() -> io::Result<()> {
             }
             _ => break res,
         }
+    }
+}
+
+/// How long to wait after the last edit before the text goes to the language server. A server
+/// that wants the whole text on each change gets less of them for a large file.
+fn sync_delay(kind: SyncKind, lines: usize) -> Duration {
+    match kind {
+        SyncKind::Full => Duration::from_millis((150 + lines as u64 / 20).min(1000)),
+        _ => Duration::from_millis(150),
+    }
+}
+
+#[cfg(test)]
+mod sync_tests {
+    use super::*;
+
+    #[test]
+    fn a_big_file_waits_longer_only_with_full_sync() {
+        let ms = |kind, lines| sync_delay(kind, lines).as_millis();
+        assert_eq!(ms(SyncKind::Full, 100), 155);
+        assert_eq!(ms(SyncKind::Full, 10_000), 650);
+        assert_eq!(ms(SyncKind::Full, 10_000_000), 1000);
+        assert_eq!(ms(SyncKind::Incremental, 10_000_000), 150);
+        assert_eq!(ms(SyncKind::None, 10_000_000), 150);
     }
 }
 

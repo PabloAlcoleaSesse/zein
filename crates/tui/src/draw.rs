@@ -167,8 +167,8 @@ impl App {
         let icons = self.cfg.icons;
         let tabs: Vec<_> = self.docs.iter().map(|doc| tab_label(if icons { icons::file(&doc.name()) } else { "" }, &doc.name(), doc.buf.is_dirty())).collect();
         let tab_icons: Vec<_> = self.docs.iter().map(|doc| if icons { icons::file_color(&doc.name()) } else { Color::Reset }).collect();
-        let target = self.target.clone().or_else(|| icons::targets(d.buf.path.as_deref(), &self.root).into_iter().next());
-        let target = target.map(|t| ellipsis(&t.label, 24));
+        let target = self.target.as_ref().or(self.target_default.as_ref());
+        let target = target.map(|t| ellipsis(&t.name, 24));
         let files: Vec<_> = if let Some(rows) = side_rows { rows } else { self.tree.iter().enumerate().skip(self.side_off).take(rows).map(|(i, n)| {
             let name = n.path.file_name().unwrap_or_default().to_string_lossy();
             let icon = match (self.cfg.icons, n.dir, n.open) {

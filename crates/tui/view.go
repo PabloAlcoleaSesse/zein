@@ -77,6 +77,7 @@ type menu struct {
 
 type dialog struct {
 	Kind, Title, Query, With, Hint string
+	Sub                            string
 	Lines                          []string
 	Rows                           [][2]string
 	Selected, Offset, Count, Field int
@@ -127,6 +128,8 @@ type snapshot struct {
 		Program string
 		Args    []string
 		Pause   bool
+		Env     []string
+		Dir     string
 	}
 }
 
@@ -845,10 +848,17 @@ func (c *canvas) dialog(d *dialog) {
 		return
 	}
 	if d.Kind == "settings" && h >= 6 {
-		c.put(x+3, row, end-1, "This session", c.Gutter, bg, 0)
+		sub, hint := d.Sub, d.Hint
+		if sub == "" {
+			sub = "This session"
+		}
+		if hint == "" {
+			hint = "↑↓ Move   Enter Change   Esc Close"
+		}
+		c.put(x+3, row, end-1, sub, c.Gutter, bg, 0)
 		c.put(x, row+1, end, "├"+rule+"┤", c.Gutter, bg, 0)
 		row += 3
-		c.put(x+3, y+h-2, end-1, "↑↓ Move   Enter Change   Esc Close", c.Gutter, bg, 0)
+		c.put(x+3, y+h-2, end-1, hint, c.Gutter, bg, 0)
 	}
 	if d.Kind == "picker" {
 		c.put(x+2, row, end-1, "›", c.Accent, bg, uv.AttrBold)

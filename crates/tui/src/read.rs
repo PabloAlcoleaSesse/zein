@@ -24,7 +24,7 @@ impl App {
         } else if !on_path("leaf") {
             self.msg = "Cannot find the leaf command. Install leaf to read Markdown.".into();
         } else {
-            self.run_request = Some(("leaf".into(), vec![path.display().to_string()], false));
+            self.run_request = Some(super::targets::Run { program: "leaf".into(), args: vec![path.display().to_string()], pause: false, env: vec![], dir: None });
         }
     }
 }

@@ -350,8 +350,21 @@ text = "\n".join(screen(menu([DOWN, DOWN, RIGHT, LEFT])))
 check("Menu: Left comes back to the parent folder", "alpha.md" in text, True)
 text = "\n".join(screen(menu([LEFT])))
 check("Menu: Left goes above the project folder", "alpha.md" not in text and os.path.basename(L) in text, True)
-text = "\n".join(screen(session({"Makefile": "build:\ntest:\n"}, [CTRL("k"), b"run target", ENTER, DOWN, ENTER, 0.3], cwd=L, env=lenv, args=["."])))
-check("Run: the palette picks a target", "Run target: make test" in text and "make test" in text.splitlines()[1], True)
+SHIFT_F5 = b"\x1b[15;2~"
+text = "\n".join(screen(session({"Makefile": "build:\ntest:\n"}, [SHIFT_F5, 0.3], cwd=L, env=lenv, args=["."])))
+check("Run: Shift+F5 opens the list of targets in the middle", "Run targets" in text and "make test" in text and "Enter Run" in text, True)
+text = "\n".join(screen(session({"Makefile": "build:\ntest:\n"}, [CTRL("k"), b"run target", ENTER, 0.3], cwd=L, env=lenv, args=["."])))
+check("Run: the palette opens the same list", "Run targets" in text, True)
+RT = os.path.join(WORK, "runtargets"); shutil.rmtree(RT, ignore_errors=True); os.makedirs(RT)
+open(os.path.join(RT, "Makefile"), "w").write("build:\n")
+rt_args = dict(cwd=RT, env=lenv, args=["."])
+session({"a.txt": "x\n"}, [SHIFT_F5, b"n", b"echo hello", ENTER, DOWN, DOWN, DOWN, ENTER, 0.3], **rt_args)
+saved = open(os.path.join(RT, ".zein", "run.toml")).read() if os.path.exists(os.path.join(RT, ".zein", "run.toml")) else ""
+check("Run: a new target is saved in .zein/run.toml", 'command = "echo hello"' in saved and 'id = "custom:1"' in saved, True)
+text = "\n".join(screen(session({"a.txt": "x\n"}, [SHIFT_F5, 0.3], **rt_args)))
+check("Run: the saved target is in the list", "New target" in text and "(yours)" in text and "echo hello" in text, True)
+out = session({"a.txt": "x\n"}, [SHIFT_F5, b"n", b"echo RAN_BY_MENU", ENTER, DOWN, DOWN, DOWN, DOWN, ENTER, 0.8], **rt_args)
+check("Run: Save and run starts the command", b"RAN_BY_MENU" in out and b"Press Enter to go back" in out, True)
 text = "\n".join(screen(session({"a.py": "print(1)\n"}, [CTRL("p"), b"a.py", ENTER, 0.4], cwd=WORK, env=lenv, args=["."])))
 check("Run: the top bar shows the target of the file", "python3 a.py" in text, True)
 text = "\n".join(screen(session({"m.txt": "x\n"}, [ESC, 0.2], args=["."])))
@@ -508,17 +521,6 @@ time.sleep(2.5)
 o = session({"slow.rs": "fn main() {}\n" + "// padding\n" * 100000}, [CTRL("g")],
             cwd=LS, env={"XDG_CONFIG_HOME": os.path.join(LS, "cfg")})
 check("LSP: a blocked server does not block editor input", b"Go to line" in plain(o), True)
-SP = os.path.join(WORK, "split"); shutil.rmtree(SP, ignore_errors=True); os.makedirs(SP)
-open(os.path.join(SP, "b.txt"), "w").write("BBB\n")
-F6 = b"\x1b[17~"
-o = session({"a.txt": "AAA\n"}, [CTRL("o"), CTRL("p"), b"b.tx", ENTER, b"1", SAVE, F6, b"2", SAVE], cwd=SP)
-check("split: the new pane edits the other file", open(os.path.join(SP, "b.txt")).read(), "1BBB\n")
-check("split: F6 goes back to the first pane", open(os.path.join(SP, "a.txt")).read(), "2AAA\n")
-check("split: both panes are on the screen", b"AAA" in plain(o) and b"BBB" in plain(o) and "│".encode() in o, True)
-o = session({"a.txt": "AAA\n"}, [CTRL("o"), CTRL("k"), b"close the pane", ENTER, b"x", SAVE], cwd=SP)
-check("split: the pane can close", open(os.path.join(SP, "a.txt")).read(), "xAAA\n")
-session({"a.txt": "AAA\nBBB\n"}, [CTRL("o"), DOWN, F6, ENTER, F6, b"x", SAVE], cwd=SP)
-check("split: each cursor follows the same text through edits", open(os.path.join(SP, "a.txt")).read(), "\nAAA\nxBBB\n")
 PL = os.path.join(WORK, "plug"); shutil.rmtree(PL, ignore_errors=True); os.makedirs(os.path.join(PL, "cfg", "zein", "plugins"))
 open(os.path.join(PL, "cfg", "zein", "plugins", "up.lua"), "w").write("""
 zein.command("Shout", function() local s = zein.buffer.selection(); if s then zein.buffer.insert(s:upper()) end end)
@@ -546,7 +548,7 @@ check("Frame: the files and the editor have separate frames", all(text.count(c) 
 # The Git views: stage and commit from the sidebar, and read the diff and the graph in the full view.
 GC = os.path.join(WORK, "gitview")
 os.makedirs(os.path.join(GC, "cfg"))
-gcenv = {"XDG_CONFIG_HOME": os.path.join(GC, "cfg"), "XDG_STATE_HOME": os.path.join(GC, "state")}
+gcenv = {"XDG_CONFIG_HOME": os.path.join(GC, "cfg"), "XDG_STATE_HOME": os.path.join(WORK, "gitview-state")}
 def gc(*a):
     return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *a], cwd=GC, capture_output=True, text=True).stdout.strip()
 gc("init", "-q")
@@ -674,6 +676,12 @@ check("Keyboard: kitty Ctrl+Backspace deletes a word", read_test(), b"alpha ")
 legacy = {**henv, "TERM": "xterm-256color", "TERM_PROGRAM": ""}
 out = session({"test.txt": "alpha beta"}, [b"\x1b[F", b"\x08", SAVE], cwd=H, env=legacy)
 check("Keyboard: legacy Ctrl+H still acts as Backspace", out.count(b"\x1b[>1u") == out.count(b"\x1b[<1u") and read_test() == b"alpha bet", True)
+
+# Two panes of a multiplexer: another process changes the file. The editor reloads it with no focus event.
+poll_dir = tempfile.mkdtemp(prefix="zein-poll-", dir=WORK)
+def poll_change(): open(os.path.join(poll_dir, "p.txt"), "w").write("CHANGED_BY_ANOTHER_PANE\n")
+out = session({"p.txt": "before\n"}, [0.3, poll_change, 3.5], cwd=poll_dir)
+check("Disk: a clean file reloads without a focus event", b"CHANGED_BY_ANOTHER_PANE" in plain(out), True)
 
 print("hints on screen:", b"Ctrl+K commands" in session({"a.txt": "a\n"}, []))
 print("FAILED" if fails else "ALL PASSED")

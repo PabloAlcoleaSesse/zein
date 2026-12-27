@@ -78,12 +78,10 @@ Press `Ctrl+K` (or `F1`) to open the command palette. Type a part of a command n
 | F12 | Go to definition (language server) |
 | F2 | Show information about the code under the cursor |
 | F5 | Run the file or project |
-| Shift+F5 | Choose the run target (a list under the run button) |
+| Shift+F5 | Open the run targets: pick one to run it, or edit it (see below) |
 | Alt+M | Read the Markdown file with [leaf](https://leaf.dipxsy.app). Save the file first |
 | Ctrl+Space | Complete the word |
 | F8 | Go to the next problem |
-| Ctrl+O | Split the editor (up to four panes side by side) |
-| F6 | Move to the next pane |
 | Ctrl+N | New tab |
 | Ctrl+W | Close tab (press twice if unsaved) |
 | Ctrl+PageUp / Ctrl+PageDown | Previous / next tab |
@@ -91,15 +89,54 @@ Press `Ctrl+K` (or `F1`) to open the command palette. Type a part of a command n
 | Alt+. / Alt+, | Make the sidebar wider / narrower (or drag its border with the mouse) |
 | Alt+N | New file (in the selected folder of the sidebar, or in the project folder) |
 | Ctrl+E | Move focus between sidebar and editor |
+| Ctrl+L / Ctrl+U (or Alt+1 / Alt+2) | Move focus to the files in the sidebar / to the editor. Ctrl+L also shows the files again if the sidebar shows Git changes. |
+| Ctrl+Home / Ctrl+End (or Alt+Home / Alt+End) | Go to the start / end of the file. On a Mac keyboard, hold Fn and press Left / Right. |
 | Alt+G | Show the Git changes in the sidebar, or the files again |
 | Alt+Shift+G | Open the commit view (the list, the diff and the message box) |
 | Ctrl+Q | Quit (press twice if unsaved) |
+
+## Run targets
+
+Press Shift+F5 (or click the run target in the top bar) to open the list of targets in the middle of the screen. F5 runs the target with the check mark.
+
+| Key | Action |
+|---|---|
+| Up, Down | Select a target |
+| Enter | Run the target and make it the target of F5 |
+| `e` | Edit the target: name, command, environment variables, working folder |
+| `n` | New target |
+| `d` or Delete | Delete your target, or undo your change of a found target |
+| Esc | Close (or go back) |
+
+One list has three sources:
+
+1. **Found in the project:** the open file (`python3 a.py`, `node a.js`, ...), Cargo, `package.json` scripts and `Makefile` targets.
+2. **JetBrains run configurations** (CLion, RustRover, PyCharm, GoLand, WebStorm, IntelliJ): the files in `.run/` and `.idea/runConfigurations/`. The editor reads the types Cargo Command, Shell Script and Python. It skips the other types. It never changes these files.
+3. **Yours:** the targets that you make and the changes that you make to a target of source 1 or 2. They are in `.zein/run.toml` in the project folder. You can commit this file.
+
+In the command, use quotes for a word with spaces: `python3 "my script.py" --fast`. Write the environment variables as `NAME=value OTHER="a b"`. An empty working folder means the project folder.
+
+### Many panes in a multiplexer
+
+Use the panes of a multiplexer such as Rex or tuios to split the screen. Run `zein` in each pane. Only one pane shows the sidebar. To move the sidebar to another pane, open it there (Ctrl+B or Ctrl+L). The pane that had it closes its sidebar within one second. A file that you open from the sidebar opens in the pane that shows it.
+
+Each pane saves its edits with a check. If another pane changed the file, the save asks you first. A pane with no unsaved edits reloads a changed file within two seconds. Only the first `zein` of a folder saves the list of open files.
+
+### macOS: use Option as Alt
+
+Many keys use Alt. By default, a macOS terminal types a special character for Option, for example `¡` for Option+1. Turn on "Option as Alt" (also called Meta or Esc+) in your terminal:
+
+- Terminal.app: Settings > Profiles > Keyboard > Use Option as Meta key.
+- iTerm2: Settings > Profiles > Keys > Left Option key: Esc+.
+- Ghostty: `macos-option-as-alt = true`.
+- kitty: `macos_option_as_alt yes`.
+- WezTerm: `send_composed_key_when_left_alt_is_pressed = false`.
 
 A search with a lower case query ignores case. A search with a capital letter matches case. To find text across lines, open Find with a selection or paste text into the Find field.
 
 With regular expressions on, Find and replace use the [regex syntax](https://docs.rs/regex/latest/regex/#syntax). Use `$1` in the replacement for group 1. A pattern matches one line at a time, and it skips empty matches. A pattern with no capital letters ignores case.
 
-In the sidebar: Up and Down move, Enter opens a file or folder, Esc returns to the editor.
+In the sidebar: Up, Down, Home, End, PageUp and PageDown move, Enter opens a file or folder, Esc returns to the editor.
 
 ## Git: stage and commit
 

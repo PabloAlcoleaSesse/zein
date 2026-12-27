@@ -154,7 +154,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		commands = append(commands, tea.SetClipboard(next.Copy))
 	}
 	if r := next.Run; r != nil {
-		cmd, back := exec.Command(r.Program, r.Args...), func(error) tea.Msg { return tea.FocusMsg{} }
+		cmd, back := runCommand(r.Program, r.Args, r.Env, r.Dir), func(error) tea.Msg { return tea.FocusMsg{} }
 		if r.Pause {
 			commands = append(commands, tea.Exec(&target{cmd}, back))
 		} else {
@@ -281,6 +281,16 @@ func (m *model) mouse(msg tea.MouseMsg) event {
 		}
 	}
 	return e
+}
+
+// runCommand makes the command of a run target. The variables come on top of the environment of the editor.
+func runCommand(program string, args, env []string, dir string) *exec.Cmd {
+	cmd := exec.Command(program, args...)
+	if len(env) > 0 {
+		cmd.Env = append(os.Environ(), env...)
+	}
+	cmd.Dir = dir
+	return cmd
 }
 
 type target struct{ *exec.Cmd }
