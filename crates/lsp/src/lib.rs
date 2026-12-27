@@ -354,10 +354,7 @@ impl Client {
         thread::spawn(move || {
             for msg in writes {
                 if let Some(log) = &log
-                    && let Ok(mut f) = std::fs::OpenOptions::new()
-                        .create(true)
-                        .append(true)
-                        .open(log)
+                    && let Ok(mut f) = open_log(Path::new(log))
                 {
                     let _ = writeln!(f, "{msg}");
                 }
@@ -623,10 +620,33 @@ impl Drop for Client {
     }
 }
 
+/// Open the file of `ZEIN_LSP_LOG`. It holds all the text of the documents, so only the user may read it.
+fn open_log(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path)
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn the_log_file_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = std::env::temp_dir().join(format!("zein-lsp-log-{}", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        drop(open_log(&path).unwrap());
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(mode & 0o077, 0);
+    }
 
     #[test]
     fn a_server_that_fails_to_start_gives_an_exited_event() {

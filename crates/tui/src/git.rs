@@ -66,17 +66,22 @@ impl Worker {
         let (tx, jobs) = channel::<Request>();
         let (done, rx) = channel::<Reply>();
         thread::spawn(move || {
+            let mut heads = Heads::default();
             while let Ok(req) = jobs.recv() {
                 let reply = match req {
                     Request::Status => {
+                        heads.clear();
                         if done.send(Reply::Status(status())).is_err() || done.send(Reply::Branch(branch())).is_err() {
                             return;
                         }
                         continue;
                     }
-                    Request::Marks { doc, version, path, text } => Reply::Marks { doc, version, marks: file_marks(&path, &text) },
+                    Request::Marks { doc, version, path, text } => Reply::Marks { doc, version, marks: file_marks(&path, &text, &mut heads) },
                     Request::Files(id) => Reply::Files(id, list_project_files()),
-                    Request::Op(op) => Reply::Op(do_op(Path::new("."), op)),
+                    Request::Op(op) => {
+                        heads.clear();
+                        Reply::Op(do_op(Path::new("."), op))
+                    }
                 };
                 if done.send(reply).is_err() {
                     return;
@@ -170,9 +175,19 @@ pub fn changes(dir: &Path) -> Vec<Change> {
     git(dir, &["status", "--porcelain=v1", "-z", "-uall"]).map_or_else(Vec::new, |out| parse_changes(&out))
 }
 
+/// A `git` command for the background work. A repository that comes from someone else can name
+/// programs in its config (`core.fsmonitor`, `diff.external`, a `textconv` filter). The editor reads
+/// the repository when the user opens a folder, so it must not start them. `--no-optional-locks`
+/// also keeps the editor from taking the index lock while the user runs Git.
+fn command(dir: &Path) -> Command {
+    let mut c = Command::new("git");
+    c.args(["--no-optional-locks", "-c", "core.fsmonitor=false", "-C"]).arg(dir);
+    c
+}
+
 /// Run `git` and return its text. An error holds the text that Git printed.
 fn run(dir: &Path, args: &[&str]) -> Result<String, String> {
-    let out = Command::new("git").arg("-C").arg(dir).args(args).output().map_err(|e| e.to_string())?;
+    let out = command(dir).args(args).output().map_err(|e| e.to_string())?;
     let text = |b: &[u8]| String::from_utf8_lossy(b).trim().to_string();
     if out.status.success() {
         Ok(text(&out.stdout))
@@ -210,7 +225,7 @@ pub fn commit(dir: &Path, message: &str) -> Result<String, String> {
 /// The diff of one file, as text. An untracked file shows all its lines as added.
 pub fn diff(dir: &Path, path: &str, staged: bool) -> String {
     let spec = format!(":(top,literal){path}");
-    let mut args = vec!["diff", "--no-color"];
+    let mut args = vec!["diff", "--no-color", "--no-ext-diff", "--no-textconv"];
     if staged {
         args.push("--cached");
     }
@@ -221,7 +236,7 @@ pub fn diff(dir: &Path, path: &str, staged: bool) -> String {
     }
     // No tracked change: show a new file. `--no-index` exits with 1 when the files differ.
     let Ok(top) = run(dir, &["rev-parse", "--show-toplevel"]) else { return text };
-    let out = Command::new("git").current_dir(&top).args(["diff", "--no-color", "--no-index", "--", "/dev/null", path]).output();
+    let out = command(Path::new(&top)).args(["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-index", "--", "/dev/null", path]).output();
     out.map_or(text, |o| String::from_utf8_lossy(&o.stdout).trim_end().to_string())
 }
 
@@ -275,19 +290,32 @@ fn parse_entry(line: &str) -> Entry {
 }
 
 fn git(dir: &Path, args: &[&str]) -> Option<String> {
-    let out = Command::new("git").arg("-C").arg(dir).args(args).output().ok()?;
+    let out = command(dir).args(args).output().ok()?;
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/// The committed text of the files that the user edits. Each file costs one `git show` process, so
+/// the worker keeps the text until Git changes or the status is read again.
+#[derive(Default)]
+struct Heads(HashMap<PathBuf, Option<String>>);
+
+impl Heads {
+    fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    fn get(&mut self, path: &Path) -> Option<&str> {
+        self.0.entry(path.to_path_buf()).or_insert_with(|| {
+            let (dir, name) = (path.parent()?, path.file_name()?.to_str()?);
+            let dir = if dir.as_os_str().is_empty() { Path::new(".") } else { dir };
+            git(dir, &["show", &format!("HEAD:./{name}")]).or_else(|| git(dir, &["show", &format!(":./{name}")]))
+        }).as_deref()
+    }
+}
+
 /// Compare the open text with Git without writing to the working tree.
-fn file_marks(path: &Path, text: &Text) -> Vec<(usize, Mark)> {
-    let (Some(dir), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str())) else {
-        return vec![];
-    };
-    let dir = if dir.as_os_str().is_empty() { Path::new(".") } else { dir };
-    let old = git(dir, &["show", &format!("HEAD:./{name}")])
-        .or_else(|| git(dir, &["show", &format!(":./{name}")]));
-    old.map_or_else(Vec::new, |old| diff_marks(&old, &text.to_string(), text.len_lines() - 1))
+fn file_marks(path: &Path, text: &Text, heads: &mut Heads) -> Vec<(usize, Mark)> {
+    heads.get(path).map_or_else(Vec::new, |old| diff_marks(old, &text.to_string(), text.len_lines() - 1))
 }
 
 /// Project files relative to the current folder. Respect `.gitignore` in Git projects.
@@ -415,6 +443,58 @@ mod tests {
                 ("f.rs".to_string(), 'D', ' ', true, false),
             ]
         );
+    }
+
+    /// A cloned repository can name programs in `.git/config`. Git must not start them when the editor opens the folder.
+    #[test]
+    #[cfg(unix)]
+    fn a_hostile_git_config_does_not_start_programs() {
+        use std::os::unix::fs::PermissionsExt;
+        let repo = repo();
+        let dir = repo.path();
+        let marker = dir.join("..").join(format!("marker-{}", dir.file_name().unwrap().to_string_lossy()));
+        let script = dir.join("..").join(format!("script-{}.sh", dir.file_name().unwrap().to_string_lossy()));
+        std::fs::write(&script, format!("#!/bin/sh\ntouch '{}'\ncat \"$2\" 2>/dev/null\n", marker.display())).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        put(dir, "a.txt", "one\n");
+        stage(dir, &["a.txt".to_string()]).unwrap();
+        commit(dir, "feat: first").unwrap();
+        put(dir, "a.txt", "two\n");
+        put(dir, ".gitattributes", "a.txt diff=conv\n");
+        let program = script.display().to_string();
+        for (key, value) in [("core.fsmonitor", program.as_str()), ("diff.external", program.as_str()), ("diff.conv.textconv", program.as_str())] {
+            run(dir, &["config", key, value]).unwrap();
+        }
+        let _ = changes(dir);
+        let _ = diff(dir, "a.txt", false);
+        let _ = diff(dir, "a.txt", true);
+        let _ = git(dir, &["status", "--porcelain"]);
+        let _ = file_marks(&dir.join("a.txt"), &Text::from("two\n"), &mut Heads::default());
+        let started = marker.exists();
+        let _ = std::fs::remove_file(&marker);
+        let _ = std::fs::remove_file(&script);
+        assert!(!started, "git started a program from the config of the repository");
+    }
+
+    #[test]
+    fn the_text_of_head_is_read_once_until_the_cache_is_cleared() {
+        let repo = repo();
+        let dir = repo.path();
+        put(dir, "a.txt", "one\n");
+        stage(dir, &["a.txt".to_string()]).unwrap();
+        commit(dir, "feat: first").unwrap();
+        let file = dir.join("a.txt");
+        let mut heads = Heads::default();
+        let new = Text::from("two\n");
+        assert_eq!(file_marks(&file, &new, &mut heads), vec![(0, Mark::Modified)]);
+        // Commit the new text behind the cache. The cache still holds the old text.
+        put(dir, "a.txt", "two\n");
+        stage(dir, &["a.txt".to_string()]).unwrap();
+        commit(dir, "feat: second").unwrap();
+        assert_eq!(file_marks(&file, &new, &mut heads), vec![(0, Mark::Modified)], "the text came from the cache");
+        heads.clear();
+        assert!(file_marks(&file, &new, &mut heads).is_empty(), "a new read sees the commit");
+        assert_eq!(file_marks(&dir.join("missing.txt"), &new, &mut heads), vec![]);
     }
 
     #[test]
