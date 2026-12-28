@@ -273,6 +273,15 @@ out = session({"read-me.md": "hi\n"}, [b"x", b"\x1bm", 0.3])
 check("Read: an unsaved Markdown file must be saved first", b"Save the file first" in plain(out), True)
 out = session({"read-me.md": "hi\n"}, [b"\x1bm", 0.3], env={"PATH": "/usr/bin:/bin"})
 check("Read: say it when leaf is not installed", b"Cannot find the leaf command" in plain(out), True)
+if shutil.which("leaf"):
+    # The first q can close a first-run picker of leaf. The second q then leaves leaf, or types a q in the editor.
+    out = session({"read-me.md": "# Zebra heading\n"}, [b"\x1bm", 1.5, b"q", 0.8, b"q", 1.0, b"Z", SAVE])
+    check("Read: leaf shows the file in the edit area and q comes back", (b"Zebra heading" in plain(out), "Z# Zebra" in rd("read-me.md")), (True, True))
+    # While leaf runs, Read is the active side of the toggle. A click on Write (column 91, row 5 at 100 columns) comes back to the editor.
+    out = session({"read-me.md": "# Title\n\nZEBRAPARA is here\n"}, [b"\x1bm", 1.0, b"\x1b[<0;91;5M", b"\x1b[<0;91;5m", 0.5, b"x", SAVE])
+    check("Read: a click on Write comes back to the editor", rd("read-me.md").startswith("x# Title"), True)
+    out = session({"read-me.md": "# Title\n\nZEBRAPARA is here\n"}, [b"\x1bm", 0.6])
+    check("Read: leaf is on screen in under 0.6 s (it waits for no answer of the terminal)", b"ZEBRAPARA" in plain(out), True)
 out = session({"read-me.txt": "hi\n"}, [b"\x1bm", 0.3])
 check("Read: only a Markdown file can be read", b"Only a Markdown file" in plain(out), True)
 out = session({"m.txt": "x\n"}, [ALT_N, b"../escape.txt", ENTER, 0.2])

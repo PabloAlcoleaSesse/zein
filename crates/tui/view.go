@@ -128,6 +128,7 @@ type snapshot struct {
 		Program string
 		Args    []string
 		Pause   bool
+		Embed   bool
 		Env     []string
 		Dir     string
 	}
@@ -164,6 +165,9 @@ func (m *model) View() tea.View {
 		}
 		if m.state.Blank {
 			c.welcome()
+		}
+		if m.embed != nil {
+			c.embedded(m.embedArea())
 		}
 		c.status()
 		if m.state.Frame {
@@ -476,10 +480,15 @@ func (c *canvas) chrome() {
 		}
 		c.fill(image.Rect(a.X, y, end, y+1), pathBg)
 		if s.Markdown && end-a.X >= 30 {
-			// The file is in write mode here. Read opens it in the leaf reader.
+			// The active side has the color of the active tab. Click the other side to switch.
 			limit = end - 14
-			c.put(limit+1, y, end, " Write ", c.TabActiveFg, c.TabActiveBg, uv.AttrBold)
-			c.button(limit+8, y, end, " Read ", c.Gutter, pathBg, 0, event{Kind: "read"})
+			if c.model.embed != nil {
+				c.button(limit+1, y, end, " Write ", c.Gutter, pathBg, 0, event{Kind: "write"})
+				c.put(limit+8, y, end, " Read ", c.TabActiveFg, c.TabActiveBg, uv.AttrBold)
+			} else {
+				c.put(limit+1, y, end, " Write ", c.TabActiveFg, c.TabActiveBg, uv.AttrBold)
+				c.button(limit+8, y, end, " Read ", c.Gutter, pathBg, 0, event{Kind: "read"})
+			}
 		}
 		// The path starts where the text starts.
 		indent := 1 + s.Pad

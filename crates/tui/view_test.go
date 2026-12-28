@@ -3,6 +3,7 @@ package main
 import (
 	"image"
 	"image/color"
+	"os/exec"
 	"strings"
 	"testing"
 
@@ -605,5 +606,49 @@ func TestRunCommandHasTheEnvironmentAndTheFolder(t *testing.T) {
 	}
 	if plain := runCommand("make", nil, nil, ""); plain.Env != nil || plain.Dir != "" {
 		t.Fatal("without variables and folder the command stays plain")
+	}
+}
+
+func TestMarkdownToggleWhileReading(t *testing.T) {
+	m := model{width: 100, height: 24}
+	m.state.Markdown, m.state.Path = true, "notes.md"
+	m.state.Column = rect{Width: 100}
+	m.state.Pad = 1
+	e, err := startEmbedded(func(tea.Msg) {}, exec.Command("sleep", "5"), rect{Width: 20, Height: 3}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.embed = e
+	defer m.stopEmbed()
+	row := screen(&m)[4]
+	if !strings.Contains(row, "Write") || !strings.Contains(row, "Read") {
+		t.Fatalf("no toggle in %q", row)
+	}
+	read := ansi.StringWidth(strings.Split(row, "Read")[0])
+	write := ansi.StringWidth(strings.Split(row, "Write")[0])
+	if ev := m.mouse(tea.MouseClickMsg{X: read, Y: 4, Button: tea.MouseLeft}); ev.Kind == "read" {
+		t.Fatal("Read must not start the reader again while it runs")
+	}
+	if ev := m.mouse(tea.MouseClickMsg{X: write, Y: 4, Button: tea.MouseLeft}); ev.Kind != "write" {
+		t.Fatalf("Write sent %+v", ev)
+	}
+}
+
+func TestWriteClickLeavesTheReader(t *testing.T) {
+	m := model{width: 100, height: 24}
+	m.state.Markdown, m.state.Path = true, "notes.md"
+	m.state.Column = rect{Width: 100}
+	m.state.Pad = 1
+	e, err := startEmbedded(func(tea.Msg) {}, exec.Command("sleep", "5"), rect{Width: 20, Height: 3}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.embed = e
+	defer m.stopEmbed()
+	row := screen(&m)[4]
+	write := ansi.StringWidth(strings.Split(row, "Write")[0])
+	m.Update(tea.MouseClickMsg{X: write, Y: 4, Button: tea.MouseLeft})
+	if m.embed != nil {
+		t.Fatal("a click on Write must close the reader")
 	}
 }

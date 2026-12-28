@@ -161,7 +161,7 @@ Click to place the cursor. Drag to select text. Use the wheel to scroll the pane
 - Click a tab to switch files. Click `✕` to close the active tab. Click `+` to open a new tab.
 - Right-click a tab, a file in the sidebar, or the text to open a menu of actions.
 - Click `▶` to run. Click the name of the run target, or the small arrow next to it, to choose another target.
-- In a Markdown file, click `Read` in the path row to read the file with `leaf`. Press `q` in `leaf` to come back to the editor.
+- In a Markdown file, click `Read` in the path row to read the file with `leaf`. `leaf` runs in the edit area. The tabs, the sidebar and the status bar stay on screen. While `leaf` runs, `Read` is the active side of the toggle. Click `Write`, or press `q` in `leaf`, to come back to the editor.
 - Click a result to run a command or open a file. Click outside the list to close it.
 - Click the file path to open the file list. Click the line number in the status bar to go to a line.
 - If the window has fewer than 52 columns, the editor hides the sidebar. Press `Ctrl+E` to use it.

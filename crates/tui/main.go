@@ -28,7 +28,9 @@ func RunZein(fd C.int) C.int {
 	if os.Getenv("NO_COLOR") == "" {
 		opts = append(opts, tea.WithColorProfile(colorprofile.TrueColor))
 	}
-	_, err := tea.NewProgram(m, opts...).Run()
+	prog := tea.NewProgram(m, opts...)
+	m.prog = prog
+	_, err := prog.Run()
 	if err == nil {
 		err = m.err
 	}
@@ -67,6 +69,8 @@ type model struct {
 	cell          image.Point
 	terminalBg    ink
 	tint          bool
+	prog          *tea.Program
+	embed         *embedded
 }
 
 func (m *model) Init() tea.Cmd { return tea.RequestImageSupport }
@@ -76,7 +80,32 @@ type tick time.Time
 func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var e event
 	if m.err != nil || m.state.Quit {
+		m.stopEmbed()
 		return m, tea.Quit
+	}
+	if m.embed != nil {
+		switch v := msg.(type) {
+		case embedDraw:
+			m.cached = nil
+			return m, nil
+		case embedEnd:
+			if v.embedded != m.embed {
+				return m, nil
+			}
+			m.stopEmbed()
+			return m.Update(tea.FocusMsg{})
+		case tea.KeyPressMsg:
+			m.embed.key(tea.Key(v))
+			return m, nil
+		case tea.PasteMsg:
+			m.embed.term.Paste(v.Content)
+			return m, nil
+		case tea.MouseMsg:
+			if a := m.embedArea(); image.Pt(v.Mouse().X, v.Mouse().Y).In(a.bounds()) {
+				m.embed.mouse(v, image.Pt(a.X, a.Y))
+				return m, nil
+			}
+		}
 	}
 	switch v := msg.(type) {
 	case tea.WindowSizeMsg:
@@ -128,6 +157,11 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	default:
 		return m, nil
 	}
+	if e.Kind == "write" {
+		// The user clicked Write while the reader runs: close the reader and show the editor again.
+		m.stopEmbed()
+		return m, nil
+	}
 	if e.Kind != "scroll" && e.Kind != "tick" {
 		m.pending = 0
 	}
@@ -145,6 +179,13 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 	m.state = next
 	m.cached = nil
+	if m.embed != nil {
+		if next.Active != m.embed.tab || next.Menu != nil || len(next.Panes) == 0 {
+			m.stopEmbed()
+		} else {
+			m.embed.resize(m.embedArea())
+		}
+	}
 	var commands []tea.Cmd
 	if next.Probe {
 		m.tint = true
@@ -153,7 +194,14 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if next.Copy != "" {
 		commands = append(commands, tea.SetClipboard(next.Copy))
 	}
-	if r := next.Run; r != nil {
+	if r := next.Run; r != nil && r.Embed && m.embed == nil && len(next.Panes) > 0 {
+		e, err := startEmbedded(m.prog.Send, runCommand(r.Program, r.Args, r.Env, r.Dir), m.embedArea(), next.Active)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+		} else {
+			m.embed = e
+		}
+	} else if r != nil {
 		cmd, back := runCommand(r.Program, r.Args, r.Env, r.Dir), func(error) tea.Msg { return tea.FocusMsg{} }
 		if r.Pause {
 			commands = append(commands, tea.Exec(&target{cmd}, back))
@@ -174,6 +222,20 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	}
 	return m, tea.Batch(commands...)
+}
+
+func (m *model) embedArea() rect {
+	if len(m.state.Panes) == 0 {
+		return rect{}
+	}
+	return m.state.Panes[0].Area
+}
+
+func (m *model) stopEmbed() {
+	if m.embed != nil {
+		m.embed.close()
+		m.embed, m.cached = nil, nil
+	}
 }
 
 // Move one row at first. A fast wheel can move more rows per frame.

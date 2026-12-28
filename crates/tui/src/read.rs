@@ -1,4 +1,4 @@
-//! Read a Markdown file with the `leaf` reader. The editor waits until the reader ends.
+//! Read a Markdown file with the `leaf` reader. The reader runs in the edit area. The bars stay on screen.
 
 use super::App;
 use std::path::Path;
@@ -24,7 +24,7 @@ impl App {
         } else if !on_path("leaf") {
             self.msg = "Cannot find the leaf command. Install leaf to read Markdown.".into();
         } else {
-            self.run_request = Some(super::targets::Run { program: "leaf".into(), args: vec![path.display().to_string()], pause: false, env: vec![], dir: None });
+            self.run_request = Some(super::targets::Run { program: "leaf".into(), args: vec![path.display().to_string()], pause: false, embed: true, env: vec![], dir: None });
         }
     }
 }

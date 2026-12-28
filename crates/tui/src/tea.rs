@@ -156,7 +156,7 @@ fn serve(app: &mut App, editor: UnixStream) -> io::Result<()> {
         if let Some(run) = app.run_request.take() {
             let env: Vec<String> = run.env.iter().map(|(k, v)| format!("{k}={v}")).collect();
             let dir = run.dir.map(|d| d.display().to_string()).unwrap_or_default();
-            view["run"] = serde_json::json!({"program":run.program,"args":run.args,"pause":run.pause,"env":env,"dir":dir});
+            view["run"] = serde_json::json!({"program":run.program,"args":run.args,"pause":run.pause,"embed":run.embed,"env":env,"dir":dir});
         }
         let mut bytes = serde_json::to_vec(&view)?;
         bytes.push(b'\n');

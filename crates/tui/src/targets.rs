@@ -37,6 +37,8 @@ pub(super) struct Run {
     pub program: String,
     pub args: Vec<String>,
     pub pause: bool,
+    /// Run in the edit area, with a pseudo terminal. The bars stay on screen.
+    pub embed: bool,
     pub env: Vec<(String, String)>,
     pub dir: Option<PathBuf>,
 }
@@ -46,7 +48,7 @@ impl Target {
         let mut words = split(&self.command).into_iter();
         let program = words.next()?;
         let dir = (!self.cwd.trim().is_empty()).then(|| root.join(self.cwd.trim()));
-        Some(Run { program, args: words.collect(), pause: true, env: env_pairs(&self.env), dir })
+        Some(Run { program, args: words.collect(), pause: true, embed: false, env: env_pairs(&self.env), dir })
     }
 }
 
