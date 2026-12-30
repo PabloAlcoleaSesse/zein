@@ -35,7 +35,15 @@ cd zein
 scripts/install.sh
 ```
 
-There is no release download yet.
+Or download an archive from the [releases page](https://github.com/PabloAlcoleaSesse/zein/releases). It has a build for macOS (Apple silicon and Intel) and for Linux (x86_64), and a `SHA256SUMS` file.
+
+```sh
+shasum -a 256 -c SHA256SUMS --ignore-missing
+tar xzf zein-v0.1.0-aarch64-apple-darwin.tar.gz
+cd zein-v0.1.0-aarch64-apple-darwin && ./zein
+```
+
+The macOS binaries are not signed. If you download one with a browser, macOS blocks it. Remove the mark with `xattr -d com.apple.quarantine zein`. A download with `curl` has no mark.
 
 ## First run
 
@@ -171,8 +179,8 @@ Some commands have no key. Find them in the palette: New folder, Switch theme, O
 ## What it does
 
 - **Editing:** undo and redo, clipboard, word movement, line commands, auto indent, bracket and quote pairs, several cursors.
-- **Syntax colours:** tree-sitter for Rust, Python, JavaScript, TypeScript, JSON, TOML, Bash, Go, C and Markdown. The work runs on a worker thread.
-- **Language servers:** problems (underlined, with the message in the status bar), hover, go to definition and completion. Defaults: `rust-analyzer`, `pyright-langserver`, `typescript-language-server`, `gopls`, `clangd`. A server must be on your `PATH`. Change them in the config file.
+- **Syntax colours:** tree-sitter for Rust, Python, JavaScript, TypeScript, JSON, TOML, Bash, Go, C, C++, Java, Ruby, Lua, YAML, HTML, CSS, Markdown and Astro. HTML also colours Vue and Svelte files, and the script and style inside HTML and Astro have their own colours. The work runs on a worker thread.
+- **Language servers:** problems (underlined, with the message in the status bar), hover, go to definition and completion. Zein knows about 30 servers (Rust, Python, TypeScript, Go, C and C++, Astro, Vue, Svelte, HTML, CSS, JSON, YAML, Java, Kotlin, PHP, Ruby, Lua, Zig, C#, Swift and more) and starts the right one when you open a file. You can add any other language in the config file. It finds a server in `node_modules/.bin` of the project or on your `PATH`, and the status bar tells you how to install a missing one. Change them in the config file.
 - **Git:** gutter marks show added, changed and removed lines, including unsaved edits. The sidebar shows the saved Git status.
 - **Panes:** each pane has its own cursor and selection, even when two panes show the same file.
 - **Start menu:** `zein` without file names shows a menu. Type to search, or type a path or a new file name and press Enter. The menu lists "Continue where you stopped" (the last session of this folder, with the cursor and scroll position), the recent folders, and the entries of the folder. Enter on a recent folder, or on a typed folder path, opens that folder as the project and restores its last session. Git marks show on the right: `●` changed, `+` new. In the "In this folder" list, `→` goes into a folder, `←` or Backspace goes to the parent, and Enter on a folder opens it as a project. Esc opens an empty editor.
@@ -181,7 +189,7 @@ Some commands have no key. Find them in the palette: New folder, Switch theme, O
 - **External changes:** Zein checks files when the window gets focus or when you switch tabs. It reloads clean tabs and asks before it overwrites a changed file.
 - **Recovery:** Zein writes unsaved text in plain text about once a second. It stores copies under `~/.local/state/zein/recovery/`, or under `$XDG_STATE_HOME/zein/recovery/` if set. On Unix, only your user can read the copies. Zein removes a copy when you save the file or quit normally. After a crash, Zein offers to recover the text when you next start it in the same project.
 - **Plugins:** Lua files add commands and react to events. See [docs/PLUGINS.md](docs/PLUGINS.md).
-- **Config:** tab size, theme, colours and language servers.
+- **Config:** a Settings dialog (`Ctrl+K`, Settings) with the main options. Change a value with Left and Right and Zein saves it. The file has more: colours, indentation for each language, a `.zein/config.toml` for each project, and language servers. See [docs/CONFIG.md](docs/CONFIG.md).
 - **Theme:** the default theme `terminal` uses only the colours of your terminal palette, so Zein follows the theme of your terminal. The themes `zein-dark` and `zein-light` have layered backgrounds (editor, sidebar, bars). See [docs/CONFIG.md](docs/CONFIG.md).
 
 ## Clipboard
