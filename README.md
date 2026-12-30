@@ -83,6 +83,9 @@ Press `Ctrl+K` (or `F1`) to open the command palette. Type a part of a command n
 | Ctrl+R | Find and replace. Tab: change field. Enter: replace one. Alt+Enter: replace all |
 | Alt+R | Turn regular expressions on or off in Find (also in the palette) |
 | Ctrl+G | Go to line |
+| Ctrl+/ | Comment or uncomment the lines. If every line is a comment, Zein removes the marks. Otherwise it adds them |
+| Ctrl+] | Go to the matching bracket. The two brackets of a pair show in bold when the cursor is at one |
+| Ctrl+O / Ctrl+Shift+O | Go back to the place before a jump (definition, go to line, file finder, project search) / go forward again |
 | F12 | Go to definition (language server) |
 | F2 | Show information about the code under the cursor |
 | F5 | Run the file or project |

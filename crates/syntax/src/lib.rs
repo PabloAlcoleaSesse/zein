@@ -31,6 +31,26 @@ pub enum Lang {
 
 impl Lang {
     /// The name that a language server and the config file use.
+    /// How a comment starts, and how it ends (empty for a comment that ends with the line).
+    /// JSON has no comments.
+    pub fn comment(self) -> Option<(&'static str, &'static str)> {
+        Some(match self {
+            Lang::Rust
+            | Lang::JavaScript
+            | Lang::TypeScript
+            | Lang::Tsx
+            | Lang::Go
+            | Lang::C
+            | Lang::Cpp
+            | Lang::Java => ("//", ""),
+            Lang::Python | Lang::Bash | Lang::Toml | Lang::Yaml | Lang::Ruby => ("#", ""),
+            Lang::Lua => ("--", ""),
+            Lang::Css => ("/*", "*/"),
+            Lang::Html | Lang::Astro | Lang::Markdown => ("<!--", "-->"),
+            Lang::Json => return None,
+        })
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Lang::Rust => "rust",

@@ -219,3 +219,28 @@ fn files_without_an_extension_are_found_by_name() {
     assert_eq!(lang_for_path(Path::new(".bashrc")), Some(Lang::Bash));
     assert_eq!(lang_for_path(Path::new("Makefile")), None);
 }
+
+#[test]
+fn every_language_with_comments_names_its_comment_marks() {
+    assert_eq!(Lang::Rust.comment(), Some(("//", "")));
+    assert_eq!(Lang::Python.comment(), Some(("#", "")));
+    assert_eq!(Lang::Lua.comment(), Some(("--", "")));
+    assert_eq!(Lang::Css.comment(), Some(("/*", "*/")));
+    assert_eq!(Lang::Html.comment(), Some(("<!--", "-->")));
+    assert_eq!(Lang::Astro.comment(), Some(("<!--", "-->")));
+    assert_eq!(Lang::Json.comment(), None);
+    for lang in [
+        Lang::JavaScript,
+        Lang::TypeScript,
+        Lang::Tsx,
+        Lang::Go,
+        Lang::C,
+        Lang::Cpp,
+        Lang::Java,
+    ] {
+        assert_eq!(lang.comment(), Some(("//", "")), "{lang:?}");
+    }
+    for lang in [Lang::Bash, Lang::Toml, Lang::Yaml, Lang::Ruby] {
+        assert_eq!(lang.comment(), Some(("#", "")), "{lang:?}");
+    }
+}

@@ -229,6 +229,7 @@ impl App {
         let d = &self.docs[di];
         let (cur_line, sel) = d.buf.cursor_view(self.panes[pane].id);
         let tab = self.cfg.tab_size_for(d.lang_name());
+        let pair = if focused && sel.is_none() && d.buf.extra_selections().is_empty() { d.buf.bracket_pair() } else { None };
         let mut cursor_col = None;
         let mut lines = Vec::with_capacity(area.height as usize);
         for row in 0..area.height as usize {
@@ -241,6 +242,7 @@ impl App {
             if focused && ln == cur_line {
                 cursor_col = Some(width::cell_at(&full, d.buf.line_col().1, tab));
             }
+            let line_len_chars = full.chars().count();
             let mut glyphs = width::visible(&full, sx..sx + text_w, tab);
             let mut styles = vec![Style::default(); glyphs.len()];
             // Indent guides: a faint line in the blank columns of the indent.
@@ -280,9 +282,20 @@ impl App {
                     st.selected = true;
                 }
             }
+            // The two brackets of a pair, when the cursor is at one of them.
+            if let Some((x, y)) = pair {
+                for at in [x, y] {
+                    if at >= start && at < start + line_len_chars {
+                        for st in &mut styles[visible(at - start, at - start + 1)] {
+                            st.bold = true;
+                            st.fg = theme.accent;
+                        }
+                    }
+                }
+            }
             // The other cursors: a selection, or a caret that shows as a reversed cell.
             let mut caret_at_end = false;
-            let line_len = full.chars().count();
+            let line_len = line_len_chars;
             for &(s, e) in d.buf.extra_selections() {
                 if s == e {
                     if s >= start && s <= start + line_len {
@@ -447,5 +460,22 @@ mod tests {
     #[test]
     fn the_gutter_is_narrow_without_line_numbers() {
         assert_eq!((gutter_width(5, true), gutter_width(12345, true), gutter_width(12345, false)), (6, 9, 2));
+    }
+
+    #[test]
+    fn the_brackets_of_a_pair_are_bold_in_the_accent_colour() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.rs");
+        std::fs::write(&file, "f(a, b)\n").unwrap();
+        let mut app = App::new(vec![file], crate::Config::parse("theme = \"zein-dark\"").0);
+        app.docs[app.active].buf.set_cursor_at(0, 1, false);
+        let view = app.view(100, 20);
+        let spans = view["panes"][0]["lines"][0]["spans"].as_array().unwrap().clone();
+        let bold: Vec<&str> = spans.iter().filter(|s| s["style"]["bold"] == true).map(|s| s["text"].as_str().unwrap()).collect();
+        assert_eq!(bold, ["(", ")"]);
+        app.docs[app.active].buf.set_cursor_at(0, 3, false);
+        let view = app.view(100, 20);
+        let spans = view["panes"][0]["lines"][0]["spans"].as_array().unwrap();
+        assert!(spans.iter().all(|s| s["style"]["bold"] != true), "no bracket at the cursor");
     }
 }

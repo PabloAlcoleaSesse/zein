@@ -855,6 +855,14 @@ impl Buffer {
 
     // ----- find and replace -----
 
+    /// Put the cursor at the char `pos` and drop the selection.
+    pub fn goto_char(&mut self, pos: usize) {
+        self.group_open = false;
+        self.anchor = None;
+        self.cursor = pos.min(self.rope.len_chars());
+        self.goal_col = self.line_col().1;
+    }
+
     /// Select `start..end`. The cursor goes to `end`.
     pub fn select(&mut self, start: usize, end: usize) {
         self.group_open = false;
@@ -985,24 +993,130 @@ impl Buffer {
         if edits.is_empty() {
             return false;
         }
-        // The cursor keeps its place in the text: it moves back by the characters removed before it.
-        let cursor = self.cursor;
-        let moved: usize = edits
-            .iter()
-            .filter(|(at, ..)| *at < cursor)
-            .map(|(at, removed, _)| removed.chars().count().min(cursor - at))
-            .sum();
+        self.record_mapped(edits);
+        true
+    }
+
+    /// Apply edits `(position, removed text, inserted text)`, all in the coordinates of the current text and
+    /// sorted by position, as one undo step. The cursor and the anchor stay in their text.
+    fn record_mapped(&mut self, edits: Vec<(usize, String, String)>) {
+        let map = |p: usize| -> usize {
+            let mut p2 = p as isize;
+            for (at, removed, inserted) in &edits {
+                if *at < p || (*at == p && removed.is_empty()) {
+                    p2 += inserted.chars().count() as isize;
+                    p2 -= removed.chars().count().min(p - at) as isize;
+                }
+            }
+            p2 as usize
+        };
         let (cursor_before, anchor_before) = (self.cursor, self.anchor);
+        let (cursor, anchor) = (map(self.cursor), self.anchor.map(map));
         let text = EditText::Mapped(edits);
         self.apply_edit(&text, true);
         self.record(Edit {
             text,
             cursor_before,
             anchor_before,
-            cursor_after: cursor_before - moved,
+            cursor_after: cursor,
         });
-        self.finish_edit(cursor_before - moved, None);
-        true
+        self.finish_edit(cursor, anchor);
+    }
+
+    /// Comment the touched lines with `open` (and `close` after the text, for languages that need it), or
+    /// remove the comment if every line that has text is already a comment. It is one undo step.
+    pub fn toggle_comment(&mut self, open: &str, close: &str) {
+        let (l0, l1) = self.touched_lines();
+        let lines: Vec<(usize, String)> = (l0..=l1)
+            .map(|l| (self.line_start(l), self.line_text(l)))
+            .collect();
+        let used: Vec<&(usize, String)> =
+            lines.iter().filter(|(_, t)| !t.trim().is_empty()).collect();
+        if used.is_empty() {
+            return;
+        }
+        let commented = |t: &str| {
+            let t = t.trim();
+            t.starts_with(open)
+                && t.ends_with(close)
+                && t.chars().count() >= open.chars().count() + close.chars().count()
+        };
+        let indent = |t: &str| t.chars().take_while(|c| c.is_whitespace()).count();
+        let mut edits = vec![];
+        if used.iter().all(|(_, t)| commented(t)) {
+            for (start, text) in &used {
+                let at = start + indent(text);
+                let rest = &text[text
+                    .char_indices()
+                    .nth(indent(text))
+                    .map_or(text.len(), |(i, _)| i)..];
+                let mut cut = open.chars().count();
+                if rest[open.len()..].starts_with(' ') {
+                    cut += 1;
+                }
+                edits.push((
+                    at,
+                    rest.chars().take(cut).collect::<String>(),
+                    String::new(),
+                ));
+                if !close.is_empty() {
+                    let trimmed = text.trim_end();
+                    let body = &trimmed[..trimmed.len() - close.len()];
+                    let spaces = body.len() - body.trim_end_matches(' ').len();
+                    let from = body.chars().count() - spaces.min(1);
+                    // A single space before the closing mark goes with it.
+                    edits.push((
+                        start + from,
+                        trimmed.chars().skip(from).collect(),
+                        String::new(),
+                    ));
+                }
+            }
+        } else {
+            let column = used.iter().map(|(_, t)| indent(t)).min().unwrap_or(0);
+            for (start, text) in &used {
+                edits.push((start + column, String::new(), format!("{open} ")));
+                if !close.is_empty() {
+                    edits.push((
+                        start + text.trim_end().chars().count(),
+                        String::new(),
+                        format!(" {close}"),
+                    ));
+                }
+            }
+        }
+        self.record_mapped(edits);
+    }
+
+    /// The bracket at the cursor, or just before it, and the bracket that closes or opens it.
+    /// Brackets in strings and comments count too. It looks at most 50,000 chars far.
+    pub fn bracket_pair(&self) -> Option<(usize, usize)> {
+        const PAIRS: [(char, char); 3] = [('(', ')'), ('[', ']'), ('{', '}')];
+        let at = |i: usize| (i < self.rope.len_chars()).then(|| self.rope.char(i));
+        let (from, c) = [Some(self.cursor), self.cursor.checked_sub(1)]
+            .into_iter()
+            .flatten()
+            .find_map(|i| {
+                at(i)
+                    .filter(|c| PAIRS.iter().any(|&(o, k)| *c == o || *c == k))
+                    .map(|c| (i, c))
+            })?;
+        let &(open, close) = PAIRS.iter().find(|&&(o, k)| c == o || c == k)?;
+        let forward = c == open;
+        let (mut depth, mut i) = (0usize, from);
+        for _ in 0..50_000 {
+            let ch = at(i)?;
+            if ch == open {
+                if forward { depth += 1 } else { depth -= 1 }
+            } else if ch == close {
+                if forward { depth -= 1 } else { depth += 1 }
+            }
+            if depth == 0 {
+                return Some((from, i));
+            }
+            i = if forward { i + 1 } else { i.checked_sub(1)? };
+        }
+        None
     }
 
     /// Replace every match in the text, as one undo step. It returns the number of matches.

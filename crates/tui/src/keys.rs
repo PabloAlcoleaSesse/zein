@@ -54,6 +54,10 @@ pub(super) enum Cmd {
     Changes,
     CommitView,
     Graph,
+    ToggleComment,
+    MatchBracket,
+    Back,
+    Forward,
 }
 
 /// Every command with its name and key. The palette shows this list.
@@ -99,6 +103,10 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
     (Cmd::Settings, "Settings", ""),
     (Cmd::Definition, "Go to definition", "F12"),
     (Cmd::Hover, "Show information about the code", "F2"),
+    (Cmd::ToggleComment, "Comment or uncomment the lines", "Ctrl+/"),
+    (Cmd::MatchBracket, "Go to the matching bracket", "Ctrl+]"),
+    (Cmd::Back, "Go back to the place before the jump", "Ctrl+O"),
+    (Cmd::Forward, "Go forward again", "Ctrl+Shift+O"),
     (Cmd::Complete, "Complete the word", "Ctrl+Space"),
     (Cmd::NextProblem, "Go to next problem", "F8"),
     (Cmd::Changes, "Git: show the changes in the sidebar", "Alt+G"),
@@ -137,6 +145,10 @@ impl Cmd {
                 | Hover
                 | Complete
                 | NextProblem
+                | ToggleComment
+                | MatchBracket
+                | Back
+                | Forward
         )
     }
 }
@@ -162,6 +174,11 @@ fn key_cmd(k: &KeyEvent) -> Option<Cmd> {
         KeyCode::F(8) => Cmd::NextProblem,
         KeyCode::F(12) => Cmd::Definition,
         KeyCode::BackTab => Cmd::Unindent,
+        // Ctrl+/ and Ctrl+] arrive as other chars in terminals without the keyboard protocol.
+        KeyCode::Char('/' | '_' | '7') if ctrl => Cmd::ToggleComment,
+        KeyCode::Char(']' | '5') if ctrl => Cmd::MatchBracket,
+        KeyCode::Char('o' | 'O') if ctrl && shift => Cmd::Forward,
+        KeyCode::Char('o') if ctrl => Cmd::Back,
         KeyCode::Char('1') if alt && !ctrl => Cmd::FocusFiles,
         KeyCode::Char('2') if alt && !ctrl => Cmd::FocusEditor,
         KeyCode::Home if ctrl || alt => Cmd::Top,
@@ -386,6 +403,27 @@ impl App {
                 self.side_width = super::draw::clamp_sidebar(width, self.body.width);
             }
             Cmd::Tutorial => self.open_tutorial(),
+            Cmd::ToggleComment => {
+                let marks = self.docs[self.active].lang().and_then(|l| l.comment());
+                match marks {
+                    Some((open, close)) => self.doc().buf.toggle_comment(open, close),
+                    None => self.msg = "This file type has no comments.".into(),
+                }
+                self.follow_cursor();
+            }
+            Cmd::MatchBracket => {
+                let b = &mut self.doc().buf;
+                match b.bracket_pair() {
+                    Some((from, to)) => {
+                        // From an opening bracket, land after its partner. From a closing one, land before it.
+                        b.goto_char(if to > from { to + 1 } else { to });
+                        self.follow_cursor();
+                    }
+                    None => self.msg = "No matching bracket.".into(),
+                }
+            }
+            Cmd::Back => self.go_back(),
+            Cmd::Forward => self.go_forward(),
             Cmd::Definition => self.lsp_request(Req::Definition),
             Cmd::Hover => self.lsp_request(Req::Hover),
             Cmd::Complete => self.request_completion(zein_lsp::CompletionTrigger::Invoked, true),
@@ -514,8 +552,23 @@ mod tests {
     }
 
     #[test]
+    fn comment_bracket_and_history_keys() {
+        let ctrl = KeyModifiers::CONTROL;
+        for c in ['/', '_', '7'] {
+            assert!(key_cmd(&key(KeyCode::Char(c), ctrl)) == Some(Cmd::ToggleComment), "{c}");
+        }
+        for c in [']', '5'] {
+            assert!(key_cmd(&key(KeyCode::Char(c), ctrl)) == Some(Cmd::MatchBracket), "{c}");
+        }
+        assert!(key_cmd(&key(KeyCode::Char('o'), ctrl)) == Some(Cmd::Back));
+        assert!(key_cmd(&key(KeyCode::Char('O'), ctrl | KeyModifiers::SHIFT)) == Some(Cmd::Forward));
+        assert!(key_cmd(&key(KeyCode::Char('o'), ctrl | KeyModifiers::SHIFT)) == Some(Cmd::Forward));
+        assert!(key_cmd(&key(KeyCode::Char('/'), KeyModifiers::NONE)).is_none());
+    }
+
+    #[test]
     fn every_command_with_a_key_is_listed_once() {
-        for cmd in [Cmd::FocusFiles, Cmd::FocusEditor, Cmd::Top, Cmd::Bottom] {
+        for cmd in [Cmd::FocusFiles, Cmd::FocusEditor, Cmd::Top, Cmd::Bottom, Cmd::ToggleComment, Cmd::MatchBracket, Cmd::Back, Cmd::Forward] {
             assert_eq!(COMMANDS.iter().filter(|c| c.0 == cmd).count(), 1);
         }
     }

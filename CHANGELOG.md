@@ -22,6 +22,7 @@ First release.
 - **Config:** indentation for each language (`[language.NAME]`) and a `.zein/config.toml` for each project. A project file cannot set a colour, a theme or a program.
 - **Languages:** colours for Rust, Python, JavaScript, TypeScript, JSON, TOML, Bash, Go, C, C++, Java, Ruby, Lua, YAML, HTML, CSS, Markdown and Astro. Methods and libraries have their own colour class.
 - **Language servers:** about 30 servers start by themselves from the file name. Zein finds a server in `node_modules/.bin` of the project, and tells you how to install a missing one. Add any language with `[lsp.NAME]` and `extensions`.
+- **Quick commands:** comment lines (`Ctrl+/`), go to the matching bracket (`Ctrl+]`, and the pair shows in bold), and go back or forward after a jump (`Ctrl+O`, `Ctrl+Shift+O`).
 - **Markdown:** read a Markdown file with `leaf` inside the edit area, and click Write to edit it.
 - **Git:** changes in the sidebar (`Alt+G`) with staging and commits, a full commit view with the diff (`Alt+Shift+G`) and a graph of all branches.
 - **Interface:** tabs, a scrollbar, indent guides, icons, a status bar with the branch and the problem counts, and the `frame` option.

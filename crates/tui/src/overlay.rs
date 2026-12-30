@@ -389,6 +389,7 @@ impl App {
                         load.accept = true;
                         self.overlay = Some(Overlay::Files(p));
                     } else if let Some(i) = p.selected() {
+                        self.remember();
                         self.open_file(PathBuf::from(&p.items[i].0));
                     }
                 } else {
@@ -403,6 +404,7 @@ impl App {
                         if let Some(h) = sb.hits.get(sb.sel) {
                             sb.cancel.store(true, Ordering::Relaxed);
                             let (path, line, col, len) = (PathBuf::from(&h.path), h.line, h.col, sb.ran.chars().count());
+                            self.remember();
                             self.open_file(path);
                             let b = &mut self.doc().buf;
                             b.set_cursor_at(line, col, false);
@@ -471,6 +473,7 @@ impl App {
             Some(Overlay::Goto(mut n)) => match k.code {
                 KeyCode::Enter => {
                     let line = n.parse::<usize>().unwrap_or(1).max(1) - 1;
+                    self.remember();
                     self.doc().buf.set_cursor_at(line, 0, false);
                     self.follow_cursor();
                 }

@@ -179,6 +179,15 @@ check("Settings: turn off automatic pairs", rd(), "(original")
 check("Settings: the change stays in the file", config.read_text() if config.exists() else "", "auto_pairs = false\n")
 config.unlink(missing_ok=True)
 
+session({"c.rs": "let x = 1;\n"}, [b"\x1f", SAVE])
+check("Comment: Ctrl+/ comments the line", rd("c.rs"), "// let x = 1;\n")
+session({"c.rs": "// let x = 1;\n"}, [b"\x1f", SAVE])
+check("Comment: Ctrl+/ again removes the comment", rd("c.rs"), "let x = 1;\n")
+session({"c.txt": "plain\n"}, [b"\x1f", SAVE])
+check("Comment: a file type without comments stays as it is", rd("c.txt"), "plain\n")
+session({"b.rs": "f(a, (b))\n"}, [b"\x1b[F", b"\x1d", b"X", SAVE])
+check("Bracket: Ctrl+] jumps to the partner", rd("b.rs"), "fX(a, (b))\n")
+
 # The first result is below the query and the separator.
 session({"a.txt": "one\n"}, [CTRL("k"), b"duplicate", b"\x1b[<0;36;5M", SAVE])
 check("Palette: click a command to run it", rd(), "one\none\n")

@@ -11,6 +11,7 @@ mod keys;
 mod lsp;
 mod menu;
 mod overlay;
+mod nav;
 mod owner;
 mod recent;
 mod read;
@@ -177,6 +178,7 @@ struct App {
     side_id: String,
     /// The config file of the user. The Settings dialog writes the changes here.
     config_file: Option<PathBuf>,
+    nav: nav::Nav,
     side_file: Option<PathBuf>,
     side_was_shown: bool,
     next_side: Instant,
@@ -245,6 +247,7 @@ impl App {
             next_poll: Instant::now() + disk::POLL,
             side_id: owner::new_id(),
             config_file: config::Config::path(),
+            nav: nav::Nav::default(),
             side_file: owner::path_for(&std::env::current_dir().unwrap_or_default()),
             side_was_shown: false,
             next_side: Instant::now(),
@@ -485,6 +488,7 @@ impl App {
             (n.path.clone(), n.depth, n.dir, n.open)
         };
         if !dir {
+            self.remember();
             return self.open_file(path);
         }
         if open {
@@ -629,6 +633,7 @@ impl App {
                 self.req = None;
                 match locations.first() {
                     Some(loc) => {
+                        self.remember();
                         self.open_file(loc.path.clone());
                         let b = &mut self.doc().buf;
                         let col = zein_lsp::char_col(&b.line_text(loc.line.min(b.line_count() - 1)), loc.col);

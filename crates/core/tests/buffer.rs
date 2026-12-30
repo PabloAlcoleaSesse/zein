@@ -846,3 +846,99 @@ fn tidy_does_each_part_alone_and_does_nothing_when_the_text_is_clean() {
     assert!(crlf.tidy(true, false));
     assert_eq!(crlf.text(), "a\r\nb");
 }
+
+#[test]
+fn toggle_comment_adds_at_the_smallest_indent_and_skips_blank_lines() {
+    let mut b = Buffer::from_str("fn a() {\n    x();\n\n      y();\n}\n");
+    b.set_cursor_at(1, 0, false);
+    b.set_cursor_at(3, 4, true);
+    b.toggle_comment("//", "");
+    assert_eq!(b.text(), "fn a() {\n    // x();\n\n    //   y();\n}\n");
+    b.undo();
+    assert_eq!(
+        b.text(),
+        "fn a() {\n    x();\n\n      y();\n}\n",
+        "one undo step"
+    );
+}
+
+#[test]
+fn toggle_comment_removes_when_every_line_is_commented() {
+    let mut b = Buffer::from_str("  // a\n  //b\n\n  # c\n");
+    b.set_cursor_at(0, 0, false);
+    b.set_cursor_at(1, 3, true);
+    b.toggle_comment("//", "");
+    assert_eq!(b.text(), "  a\n  b\n\n  # c\n");
+    // One line that is not commented: comment all lines, even the commented ones.
+    let mut b = Buffer::from_str("// a\nb\n");
+    b.set_cursor_at(0, 0, false);
+    b.set_cursor_at(1, 1, true);
+    b.toggle_comment("//", "");
+    assert_eq!(b.text(), "// // a\n// b\n");
+}
+
+#[test]
+fn toggle_comment_keeps_the_cursor_in_its_text() {
+    let mut b = Buffer::from_str("abc\n");
+    b.set_cursor_at(0, 2, false);
+    b.toggle_comment("#", "");
+    assert_eq!((b.text().as_str(), b.cursor()), ("# abc\n", 4));
+    b.toggle_comment("#", "");
+    assert_eq!((b.text().as_str(), b.cursor()), ("abc\n", 2));
+}
+
+#[test]
+fn toggle_comment_with_a_closing_mark_wraps_each_line() {
+    let mut b = Buffer::from_str("a { color: red }\n  b\n");
+    b.set_cursor_at(0, 0, false);
+    b.set_cursor_at(1, 3, true);
+    b.toggle_comment("/*", "*/");
+    assert_eq!(b.text(), "/* a { color: red } */\n/*   b */\n");
+    b.toggle_comment("/*", "*/");
+    assert_eq!(b.text(), "a { color: red }\n  b\n");
+}
+
+#[test]
+fn toggle_comment_on_an_empty_line_does_nothing() {
+    let mut b = Buffer::from_str("\n\n");
+    let v = b.version();
+    b.toggle_comment("//", "");
+    assert_eq!(b.version(), v);
+}
+
+#[test]
+fn the_matching_bracket_is_found_across_lines_and_nesting() {
+    let b = |text: &str, at: usize| {
+        let mut b = Buffer::from_str(text);
+        let (line, col) = {
+            let before: String = text.chars().take(at).collect();
+            (
+                before.matches('\n').count(),
+                before.rsplit('\n').next().unwrap().chars().count(),
+            )
+        };
+        b.set_cursor_at(line, col, false);
+        b
+    };
+    assert_eq!(b("f(a, (b))", 1).bracket_pair(), Some((1, 8)));
+    assert_eq!(
+        b("f(a, (b))", 9).bracket_pair(),
+        Some((8, 1)),
+        "the cursor after the bracket"
+    );
+    assert_eq!(b("f(a, (b))", 5).bracket_pair(), Some((5, 7)));
+    assert_eq!(b("{\n  [1]\n}", 0).bracket_pair(), Some((0, 8)));
+    assert_eq!(b("(a", 0).bracket_pair(), None, "no partner");
+    assert_eq!(b("abc", 1).bracket_pair(), None);
+    assert_eq!(b("a)(b", 1).bracket_pair(), None, "a closing bracket first");
+}
+
+#[test]
+fn goto_char_moves_the_cursor_and_drops_the_selection() {
+    let mut b = Buffer::from_str("abc\ndef\n");
+    b.select(0, 2);
+    b.goto_char(5);
+    assert_eq!((b.cursor(), b.selection(), b.line_col()), (5, None, (1, 1)));
+    b.goto_char(999);
+    assert_eq!(b.cursor(), b.len_chars());
+}
