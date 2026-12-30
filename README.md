@@ -68,7 +68,7 @@ cd zein
 scripts/install.sh
 ```
 
-Or download an archive from the [releases page](https://github.com/PabloAlcoleaSesse/zein/releases). It has a build for macOS (Apple silicon and Intel) and for Linux (x86_64), and a `SHA256SUMS` file.
+Or download an archive from the [releases page](https://github.com/PabloAlcoleaSesse/zein/releases). It has a build for macOS (Apple silicon and Intel) and for Linux (x86_64 and arm64), and a `SHA256SUMS` file.
 
 ```sh
 shasum -a 256 -c SHA256SUMS --ignore-missing
