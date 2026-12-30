@@ -1,6 +1,6 @@
 //! Small menus: the right-click menus.
 
-use super::{App, Focus, keys::{COMMANDS, Cmd}, overlay::Overlay, read};
+use super::{App, Focus, keys::Cmd, overlay::Overlay, read};
 use std::path::PathBuf;
 
 /// What a row of a menu does.
@@ -25,10 +25,11 @@ pub(super) struct Menu {
 }
 
 impl Menu {
-    pub(super) fn key(&self, i: usize) -> &'static str {
+    /// The command that a row runs.
+    pub(super) fn command(&self, i: usize) -> Option<Cmd> {
         match &self.rows[i].1 {
-            Act::Cmd(c) | Act::Tab(_, c) => COMMANDS.iter().find(|r| r.0 == *c).map_or("", |r| r.2),
-            _ => "",
+            Act::Cmd(c) | Act::Tab(_, c) => Some(*c),
+            _ => None,
         }
     }
 }
@@ -130,7 +131,8 @@ mod tests {
     #[test]
     fn a_menu_row_shows_the_key_of_its_command() {
         let menu = Menu { rows: command_rows(&[(Cmd::Save, "Save"), (Cmd::Settings, "Settings")]), sel: 0, at: None };
-        assert_eq!(menu.key(0), "Ctrl+S");
-        assert_eq!(menu.key(1), "");
+        let app = App::new(vec![], crate::config::Config::parse("").0);
+        assert_eq!(app.key_label(menu.command(0).unwrap()), "Ctrl+S");
+        assert_eq!(app.key_label(menu.command(1).unwrap()), "");
     }
 }

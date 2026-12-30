@@ -60,6 +60,8 @@ To build without installing: `cargo build --release`. The binary is `target/rele
 
 ## Keys
 
+You can change any key. Choose "Edit the keymap file" in the palette. See [docs/CONFIG.md](docs/CONFIG.md#keymap).
+
 Press `Ctrl+K` (or `F1`) to open the command palette. Type a part of a command name to find it. The palette shows the key of each command.
 
 | Key | Action |

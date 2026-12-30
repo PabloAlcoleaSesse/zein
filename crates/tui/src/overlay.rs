@@ -663,7 +663,7 @@ impl App {
             Some(Overlay::Menu(m)) => {
                 let shown = height.saturating_sub(4).max(1) as usize;
                 let offset = (m.sel + 1).saturating_sub(shown);
-                let rows: Vec<_> = (offset..m.rows.len().min(offset + shown)).map(|i| [m.rows[i].0.as_str(), m.key(i)]).collect();
+                let rows: Vec<_> = (offset..m.rows.len().min(offset + shown)).map(|i| [m.rows[i].0.clone(), m.command(i).map_or(String::new(), |c| self.key_label(c))]).collect();
                 let (x, y) = m.at.map_or((-1, -1), |(x, y)| (i32::from(x), i32::from(y)));
                 json!({"kind":"menu","rows":rows,"selected":m.sel,"offset":offset,"x":x,"y":y})
             }

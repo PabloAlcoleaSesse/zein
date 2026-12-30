@@ -7,6 +7,7 @@ mod disk;
 mod draw;
 mod git;
 mod highlight;
+mod keymap;
 mod keys;
 mod lsp;
 mod lsp_edit;
@@ -180,6 +181,7 @@ struct App {
     /// The config file of the user. The Settings dialog writes the changes here.
     config_file: Option<PathBuf>,
     nav: nav::Nav,
+    keymap: keymap::Keymap,
     /// A language server request that waits for its answer (format, rename, references, fixes, symbols).
     pending: Option<lsp_edit::Pending>,
     side_file: Option<PathBuf>,
@@ -251,6 +253,7 @@ impl App {
             side_id: owner::new_id(),
             config_file: config::Config::path(),
             nav: nav::Nav::default(),
+            keymap: keymap::Keymap::default(),
             pending: None,
             side_file: owner::path_for(&std::env::current_dir().unwrap_or_default()),
             side_was_shown: false,
@@ -1036,6 +1039,9 @@ fn main() -> io::Result<()> {
         app.cfg.theme = app.cfg.theme.clone().tinted(app.terminal_bg);
         // The first editor of a folder owns its session. A later editor in another pane does not save it.
         let session_lock = remember.then(|| session::lock(&cwd)).flatten();
+        let (keymap, key_warnings) = keymap::Keymap::load();
+        app.keymap = keymap;
+        let warnings: Vec<String> = warnings.into_iter().chain(key_warnings).collect();
         app.settle_sidebar();
         let had_session = remember && session::Session::load(&cwd).is_some();
         if remember && from_menu {

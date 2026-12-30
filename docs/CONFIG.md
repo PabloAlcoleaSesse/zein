@@ -54,6 +54,87 @@ A project file cannot set a theme, a colour, a language server or any other key.
 
 The language names are `rust`, `python`, `javascript`, `typescript`, `json`, `toml`, `bash`, `go`, `c` and `markdown`. A TSX file uses `typescript`.
 
+## Keymap
+
+Choose **Edit the keymap file** in the command palette. Zein makes `~/.config/zein/keymap.toml` with a short guide and opens it. One line binds one key to one command:
+
+```toml
+"ctrl+/" = "toggle_comment"
+"f7" = "format"
+"ctrl+alt+d" = "duplicate"
+"ctrl+shift+d" = "none"       # this key does nothing now
+```
+
+- Write keys as `ctrl+shift+d`, `alt+up`, `f5`, `pagedown` or `ctrl+space`. Case does not matter.
+- A key needs `ctrl` or `alt`, or it is an F key (or `shift+tab`). A key that types text cannot change.
+- Your key does not remove the default key of a command. To turn a default key off, bind it to `"none"`.
+- The palette and the menus show your keys. Zein reads the file when it starts, and a bad line gives a message.
+- Many Mac terminals do not send Alt for Option. Prefer `ctrl` and F keys.
+
+These are the command names:
+
+| Command | What it does | Default key |
+| --- | --- | --- |
+| `save` | Save file | Ctrl+S |
+| `files` | Go to file | Ctrl+P |
+| `palette` | Command palette | Ctrl+K |
+| `search` | Search in project | Ctrl+T |
+| `find` | Find | Ctrl+F |
+| `replace` | Find and replace | Ctrl+R |
+| `regex` | Find with regular expressions on or off | Alt+R |
+| `new_file` | New file | Alt+N |
+| `new_folder` | New folder |  |
+| `goto_line` | Go to line | Ctrl+G |
+| `undo` | Undo | Ctrl+Z |
+| `redo` | Redo | Ctrl+Y |
+| `copy` | Copy | Ctrl+C |
+| `cut` | Cut | Ctrl+X |
+| `paste` | Paste | Ctrl+V |
+| `select_all` | Select all | Ctrl+A |
+| `select_next` | Select the next match, add a cursor | Ctrl+D |
+| `duplicate` | Duplicate line | Ctrl+Shift+D or Alt+Shift+Down |
+| `move_up` | Move line up | Alt+Up |
+| `move_down` | Move line down | Alt+Down |
+| `indent` | Indent lines | Tab |
+| `unindent` | Unindent lines | Shift+Tab |
+| `delete_word_left` | Delete word left | Ctrl+Backspace |
+| `new_tab` | New tab | Ctrl+N |
+| `close_tab` | Close tab | Ctrl+W |
+| `prev_tab` | Previous tab | Ctrl+PageUp |
+| `next_tab` | Next tab | Ctrl+PageDown |
+| `toggle_sidebar` | Show or hide the sidebar | Ctrl+B |
+| `focus_sidebar` | Move focus between sidebar and editor | Ctrl+E |
+| `focus_files` | Focus the files in the sidebar | Ctrl+L or Alt+1 |
+| `focus_editor` | Focus the editor | Ctrl+U or Alt+2 |
+| `top` | Go to the start of the file | Ctrl+Home or Alt+Home |
+| `bottom` | Go to the end of the file | Ctrl+End or Alt+End |
+| `sidebar_wider` | Make the sidebar wider | Alt+. |
+| `sidebar_narrower` | Make the sidebar narrower | Alt+, |
+| `run` | Run the file or the project | F5 |
+| `run_target` | Choose the run target | Shift+F5 |
+| `read` | Read the Markdown file with leaf | Alt+M |
+| `settings` | Settings |  |
+| `keymap` | Edit the keymap file |  |
+| `definition` | Go to definition | F12 |
+| `hover` | Show information about the code | F2 |
+| `toggle_comment` | Comment or uncomment the lines | Ctrl+/ |
+| `match_bracket` | Go to the matching bracket | Ctrl+] |
+| `back` | Go back to the place before the jump | Ctrl+O |
+| `forward` | Go forward again | Ctrl+Shift+O |
+| `format` | Format the file (language server) | F7 |
+| `rename` | Rename the symbol (language server) | F6 |
+| `references` | Find references (language server) | Shift+F12 |
+| `actions` | Show fixes and refactorings (language server) | F4 |
+| `symbols` | Go to a symbol in the file (language server) | F9 |
+| `complete` | Complete the word | Ctrl+Space |
+| `next_problem` | Go to next problem | F8 |
+| `changes` | Git: show the changes in the sidebar | Alt+G |
+| `commit_view` | Git: open the commit view | Alt+Shift+G |
+| `graph` | Git: show the commit graph |  |
+| `theme` | Switch theme |  |
+| `tutorial` | Open the tutorial |  |
+| `quit` | Quit | Ctrl+Q |
+
 ## Themes
 
 `terminal` (default) uses only the 16 colours of your terminal palette, so the theme of your terminal shows through. If your terminal tells Zein its background colour (iTerm2, WezTerm, kitty, Ghostty, Alacritty, foot and VS Code do), the sidebar and the bars are a little darker than the editor. To set the colour yourself, start Zein with `ZEIN_BG=#1e1e2e`. `zein-dark` and `zein-light` use fixed colours, with a different background for the editor, the sidebar and the bars. `mono` has no syntax colours. To try a theme without the file, press `Ctrl+K` and choose "Switch theme".

@@ -3,7 +3,7 @@ use super::overlay::{Overlay, Picker, SearchBar};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use std::sync::{Arc, atomic::AtomicBool};
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum Cmd {
     Save,
     NewTab,
@@ -63,6 +63,7 @@ pub(super) enum Cmd {
     References,
     Actions,
     Symbols,
+    Keymap,
 }
 
 /// Every command with its name and key. The palette shows this list.
@@ -106,6 +107,7 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
     (Cmd::RunTarget, "Choose the run target", "Shift+F5"),
     (Cmd::Read, "Read the Markdown file with leaf", "Alt+M"),
     (Cmd::Settings, "Settings", ""),
+    (Cmd::Keymap, "Edit the keymap file", ""),
     (Cmd::Definition, "Go to definition", "F12"),
     (Cmd::Hover, "Show information about the code", "F2"),
     (Cmd::ToggleComment, "Comment or uncomment the lines", "Ctrl+/"),
@@ -259,7 +261,7 @@ impl App {
         let shift = k.modifiers.contains(KeyModifiers::SHIFT);
         let armed = std::mem::take(&mut self.confirm);
         self.msg.clear();
-        let command = key_cmd(&k);
+        let command = self.keymap.lookup(&k).unwrap_or_else(|| key_cmd(&k));
         if command != Some(Cmd::Save) {
             self.save_confirm = None;
         }
@@ -486,10 +488,11 @@ impl App {
             Cmd::RunTarget => self.target_menu(),
             Cmd::Read => self.read_markdown(),
             Cmd::Settings => self.overlay = Some(Overlay::Settings(0)),
+            Cmd::Keymap => self.edit_keymap(),
             Cmd::NewFile | Cmd::NewFolder => self.ask_new_entry(cmd == Cmd::NewFolder),
             Cmd::GotoLine => self.overlay = Some(Overlay::Goto(String::new())),
             Cmd::Palette => {
-                let mut items: Vec<(String, String)> = COMMANDS.iter().map(|&(_, name, key)| (name.to_string(), key.to_string())).collect();
+                let mut items: Vec<(String, String)> = COMMANDS.iter().map(|&(cmd, name, _)| (name.to_string(), self.key_label(cmd))).collect();
                 items.extend(self.plugins.commands().into_iter().map(|n| (n, "plugin".to_string())));
                 self.overlay = Some(Overlay::Palette(Picker::new("Command palette", items)));
             }
