@@ -1,0 +1,19 @@
+[package]
+name = "zein-remote"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "The protocol, the client and the helper program for editing files over SSH"
+publish.workspace = true
+
+[[bin]]
+name = "zein-agent"
+path = "src/bin/agent.rs"
+
+[dependencies]
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"

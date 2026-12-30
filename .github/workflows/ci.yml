@@ -29,7 +29,7 @@ jobs:
           go-version-file: crates/tui/go.mod
           cache-dependency-path: crates/tui/go.sum
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      - run: cargo fmt -p zein-core -p zein-syntax -p zein-lsp -p zein-plugin --check
+      - run: cargo fmt -p zein-core -p zein-syntax -p zein-lsp -p zein-plugin -p zein-remote --check
       - run: go test -C crates/tui ./...
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
