@@ -7,6 +7,10 @@ The project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **Remote (not usable yet):** the helper `zein-agent` and its protocol for editing files over SSH. The editor does not use them yet. See `docs/SSH.md`.
+
 ## [0.1.0] - 2026-12-30
 
 First release.
@@ -18,7 +22,7 @@ First release.
 - **Shortcuts:** `Ctrl` plus a letter for the sidebar and the editor (`Ctrl+L`, `Ctrl+U`), and `Ctrl+Home` and `Ctrl+End`. No key needs `Alt` alone, because Option does not send Alt in many macOS terminals.
 - **Several panes:** use a multiplexer such as Rex or tuios. Only one pane at a time shows the sidebar for a project, and the others stay free of it. A file that you change on disk reloads by itself.
 - **Run targets:** one list that joins the targets that Zein finds, the run configurations of JetBrains IDEs (`.run/*.run.xml`) and your own `.zein/run.toml`. Set arguments, environment variables, a command and a working folder for each target.
-- **Settings:** a dialog with 17 options. Change a value with the arrow keys and Zein writes it to `config.toml`. New options: scroll margin, line numbers, current line, hidden files, autosave, trim spaces, final newline, completion while typing and the disk check interval.
+- **Settings:** a dialog with 22 options. Change a value with the arrow keys and Zein writes it to `config.toml`. New options: scroll margin, line numbers, current line, hidden files, autosave, trim spaces, final newline, completion while typing and the disk check interval.
 - **Config:** indentation for each language (`[language.NAME]`) and a `.zein/config.toml` for each project. A project file cannot set a colour, a theme or a program.
 - **Languages:** colours for Rust, Python, JavaScript, TypeScript, JSON, TOML, Bash, Go, C, C++, Java, Ruby, Lua, YAML, HTML, CSS, Markdown and Astro. Methods and libraries have their own colour class.
 - **Language servers:** about 30 servers start by themselves from the file name. Zein finds a server in `node_modules/.bin` of the project, and tells you how to install a missing one. Add any language with `[lsp.NAME]` and `extensions`.
