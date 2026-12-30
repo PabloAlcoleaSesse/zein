@@ -167,7 +167,7 @@ settings = b"\x1b[<0;94;2M"
 prefs = {"XDG_CONFIG_HOME": os.path.join(WORK, "prefs")}
 config = Path(prefs["XDG_CONFIG_HOME"]) / "zein" / "config.toml"
 config.unlink(missing_ok=True)
-THEME_ROW = [DOWN] * 10
+THEME_ROW = [DOWN] * 13
 out = session({"a.txt": "original"}, [settings] + THEME_ROW + [ENTER, ESC, b"Z", SAVE], env=prefs)
 check("Settings: change a theme and keep the same tab", b"zein-dark" in out and rd() == "Zoriginal", True)
 check("Settings: write the change to the config file", config.read_text() if config.exists() else "", 'theme = "zein-dark"\n')
