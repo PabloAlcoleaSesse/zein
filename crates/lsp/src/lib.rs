@@ -321,6 +321,15 @@ pub struct Client {
 impl Client {
     /// Start the server `command[0]` with the arguments `command[1..]`. `root` is the project folder.
     pub fn start(command: &[String], root: &Path) -> io::Result<Client> {
+        Self::start_with(command, root, None)
+    }
+
+    /// Like `start`. `options` goes to the server as `initializationOptions`.
+    pub fn start_with(
+        command: &[String],
+        root: &Path,
+        options: Option<Value>,
+    ) -> io::Result<Client> {
         let (prog, args) = command
             .split_first()
             .ok_or_else(|| io::Error::other("empty command"))?;
@@ -386,8 +395,11 @@ impl Client {
             },
             "general": {"positionEncodings": ["utf-16"]}
         });
-        let params = json!({"processId": std::process::id(), "rootUri": path_to_uri(root),
+        let mut params = json!({"processId": std::process::id(), "rootUri": path_to_uri(root),
             "clientInfo": {"name": "zein"}, "capabilities": caps});
+        if let Some(options) = options {
+            params["initializationOptions"] = options;
+        }
         c.request(Kind::Init, "initialize", params);
         Ok(c)
     }

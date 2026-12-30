@@ -193,7 +193,10 @@ mod tests {
         assert!(first.is_some());
         assert!(lock_at(&lock).is_none());
         drop(first);
-        assert!(lock_at(&lock).is_some());
+        // Another test can start a program at this moment. The program holds a copy of the file
+        // until it runs `exec`, so wait a little.
+        let free = (0..100).any(|_| lock_at(&lock).is_some() || { std::thread::sleep(std::time::Duration::from_millis(10)); false });
+        assert!(free);
     }
 
     #[test]

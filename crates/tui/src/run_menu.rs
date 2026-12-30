@@ -143,7 +143,7 @@ impl TargetsUi {
         if rows.is_empty() {
             rows.push(["No targets yet".into(), "press N".into()]);
         }
-        json!({"kind":"settings","title":"Run targets","sub":"This project","hint":"Enter Run  E Edit  N New  D Reset  Esc","rows":rows,"selected":self.sel - offset.min(self.sel),"offset":0})
+        json!({"kind":"settings","title":"Run targets","sub":"This project","hint":"Enter Run  E Edit  N New  D Reset  Esc","rows":rows,"selected":self.sel,"offset":offset})
     }
 }
 

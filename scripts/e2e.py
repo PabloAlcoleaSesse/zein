@@ -166,12 +166,18 @@ check("Menu: the search field stays in place as results change", initial >= 0 an
 settings = b"\x1b[<0;94;2M"
 prefs = {"XDG_CONFIG_HOME": os.path.join(WORK, "prefs")}
 config = Path(prefs["XDG_CONFIG_HOME"]) / "zein" / "config.toml"
-out = session({"a.txt": "original"}, [settings, ENTER, ESC, b"Z", SAVE], env=prefs)
-check("Settings: preview a theme and return to the same tab", b"zein-dark" in out and rd() == "Zoriginal" and not config.exists(), True)
+config.unlink(missing_ok=True)
+THEME_ROW = [DOWN] * 10
+out = session({"a.txt": "original"}, [settings] + THEME_ROW + [ENTER, ESC, b"Z", SAVE], env=prefs)
+check("Settings: change a theme and keep the same tab", b"zein-dark" in out and rd() == "Zoriginal", True)
+check("Settings: write the change to the config file", config.read_text() if config.exists() else "", 'theme = "zein-dark"\n')
+config.unlink(missing_ok=True)
 out = session({"a.txt": "original"}, [CTRL("k"), b"settings", ENTER, b"\x1b[<0;1;20M", b"X", SAVE], env=prefs)
-check("Settings: open from the palette and click outside to close", b"Edit config.toml" in out and rd() == "Xoriginal", True)
-session({"a.txt": "original"}, [settings, DOWN, ENTER, ESC, b"(", SAVE], env=prefs)
-check("Settings: turn off automatic pairs for the session", rd(), "(original")
+check("Settings: open from the palette and click outside to close", b"Tab size" in out and rd() == "Xoriginal" and not config.exists(), True)
+session({"a.txt": "original"}, [settings, DOWN, DOWN, ENTER, ESC, b"(", SAVE], env=prefs)
+check("Settings: turn off automatic pairs", rd(), "(original")
+check("Settings: the change stays in the file", config.read_text() if config.exists() else "", "auto_pairs = false\n")
+config.unlink(missing_ok=True)
 
 # The first result is below the query and the separator.
 session({"a.txt": "one\n"}, [CTRL("k"), b"duplicate", b"\x1b[<0;36;5M", SAVE])

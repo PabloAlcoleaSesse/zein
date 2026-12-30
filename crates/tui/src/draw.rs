@@ -157,7 +157,7 @@ impl App {
         let area = self.pane_rects[self.pane];
         let resized = area != self.edit_area;
         self.edit_area = area;
-        self.gutter = (self.docs[self.active].buf.line_count().to_string().len() as u16 + 4).max(6);
+        self.gutter = gutter_width(self.docs[self.active].buf.line_count(), self.cfg.line_numbers);
         if resized { self.follow_cursor(); }
         let d = &self.docs[self.active];
         let panes: Vec<_> = self.panes.iter().enumerate().map(|(i, p)| {
@@ -199,9 +199,15 @@ impl App {
         let (l, c) = d.buf.line_col();
         let problem = d.diags.iter().find(|g| g.line <= l && l <= g.end_line).and_then(|g| g.message.lines().next());
         let note = if self.msg.is_empty() { problem.unwrap_or("") } else { &self.msg };
-        let lsp = d.lang().and_then(|l| self.servers.get(l.name())).map(|s| s.label());
+        let spec = d.path().and_then(|p| super::lsp::spec_for(p, &self.cfg.lsp));
+        let lsp = spec.as_ref().and_then(|spec| self.servers.get(&spec.key)).map(|s| s.label());
         let count = |sev| d.diags.iter().filter(|g| g.severity == sev).count();
-        let lang = d.lang().map_or_else(|| if d.name().ends_with(".lua") { "Lua".into() } else { "Plain Text".into() }, |l| format!("{l:?}"));
+        let lang = match (d.lang(), &spec) {
+            (Some(l), _) => format!("{l:?}"),
+            // A language with a server and no colours: show its name.
+            (None, Some(spec)) => spec.id.chars().next().map(|c| c.to_uppercase().chain(spec.id.chars().skip(1)).collect()).unwrap_or_default(),
+            (None, None) => "Plain Text".into(),
+        };
         let blank = self.docs.len() == 1 && d.buf.path.is_none() && !d.buf.is_dirty() && d.buf.len_chars() == 0;
         json!({
             "theme":self.cfg.theme, "overlay":overlay,
@@ -217,13 +223,12 @@ impl App {
     fn pane_view(&self, pane: usize, di: usize, sx: usize, sy: usize) -> Value {
         let area = self.pane_rects[pane];
         let focused = pane == self.pane;
-        let digits = self.docs[di].buf.line_count().to_string().len();
-        let g = (digits as u16 + 4).max(6);
+        let g = gutter_width(self.docs[di].buf.line_count(), self.cfg.line_numbers);
         let text_w = area.width.saturating_sub(g + 1) as usize; // the last column is the scrollbar
         let theme = &self.cfg.theme;
         let d = &self.docs[di];
         let (cur_line, sel) = d.buf.cursor_view(self.panes[pane].id);
-        let tab = self.cfg.tab_size;
+        let tab = self.cfg.tab_size_for(d.lang_name());
         let mut cursor_col = None;
         let mut lines = Vec::with_capacity(area.height as usize);
         for row in 0..area.height as usize {
@@ -318,13 +323,19 @@ impl App {
             if caret_at_end {
                 spans.push(json!({"text":" ","style":{"reverse":true}}));
             }
-            lines.push(json!({"mark":mark,"color":color,"number":format!("{:>w$}  ", ln+1, w=g as usize-3),
-                "fg":num_color,"current":focused && ln==cur_line,"spans":spans}));
+            let number = if self.cfg.line_numbers { format!("{:>w$}  ", ln+1, w=g as usize-3) } else { " ".to_string() };
+            lines.push(json!({"mark":mark,"color":color,"number":number,
+                "fg":num_color,"current":focused && ln==cur_line && self.cfg.highlight_line,"spans":spans}));
         }
         let cursor = cursor_col.filter(|&c| self.focus == Focus::Editor && c >= sx && c - sx < text_w)
             .map(|c| (area.x as usize + g as usize + c - sx, area.y as usize + cur_line - sy));
         json!({"area":area,"lines":lines,"cursor":cursor,"thumb":thumb(d.buf.line_count(),area.height as usize,sy)})
     }
+}
+
+/// Columns of the gutter: the Git mark, the line number and two spaces. Without numbers it is the mark and a space.
+pub(super) fn gutter_width(lines: usize, numbers: bool) -> u16 {
+    if numbers { (lines.to_string().len() as u16 + 4).max(6) } else { 2 }
 }
 
 #[cfg(test)]
@@ -431,5 +442,10 @@ mod tests {
         assert_eq!(guide_columns("            x", 4), vec![4, 8]);
         assert_eq!(guide_columns("  x", 4), Vec::<usize>::new());
         assert_eq!(guide_columns("\tx", 4), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn the_gutter_is_narrow_without_line_numbers() {
+        assert_eq!((gutter_width(5, true), gutter_width(12345, true), gutter_width(12345, false)), (6, 9, 2));
     }
 }

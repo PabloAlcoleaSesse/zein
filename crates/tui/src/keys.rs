@@ -272,7 +272,7 @@ impl App {
         }
         self.cancel_completion();
         let page = self.edit_area.height.max(1) as usize;
-        let unit = self.cfg.indent_unit();
+        let unit = self.cfg.indent_unit_for(self.docs[self.active].lang_name());
         let b = &mut self.doc().buf;
         match k.code {
             KeyCode::Enter => b.insert_newline(&unit),
@@ -344,11 +344,12 @@ impl App {
             Cmd::MoveUp => self.doc().buf.move_lines_up(),
             Cmd::MoveDown => self.doc().buf.move_lines_down(),
             Cmd::Indent => {
-                let unit = self.cfg.indent_unit();
+                let unit = self.cfg.indent_unit_for(self.docs[self.active].lang_name());
                 self.doc().buf.indent_lines(&unit);
             }
             Cmd::Unindent => {
-                let width = if self.cfg.use_tabs { 1 } else { self.cfg.tab_size };
+                let lang = self.docs[self.active].lang_name();
+                let width = if self.cfg.use_tabs_for(lang) { 1 } else { self.cfg.tab_size_for(lang) };
                 self.doc().buf.unindent_lines(width);
             }
             Cmd::CloseTab => self.close_tab(self.active, armed),
@@ -481,7 +482,7 @@ impl App {
 
     pub(super) fn place_cursor(&mut self, x: u16, y: u16, select: bool) {
         let (a, g) = (self.edit_area, self.gutter);
-        let tab = self.cfg.tab_size;
+        let tab = self.cfg.tab_size_for(self.docs[self.active].lang_name());
         let d = self.doc();
         let line = (d.sy + y.saturating_sub(a.y) as usize).min(d.buf.line_count() - 1);
         let cell = d.sx + x.saturating_sub(a.x + g) as usize;

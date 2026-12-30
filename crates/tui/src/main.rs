@@ -71,8 +71,15 @@ impl Doc {
         let now = Instant::now();
         Self { id, buf, saving: false, checking: false, check_failed: false, recovery_source: None, backup_version: None, backing_up: false, sx: 0, sy: 0, hl: None, hl_sent: None, hl_done: None, marks: HashMap::new(), git_stale: true, git_version: 0, git_edit: now, git_working: false, lsp_opened: false, lsp_sent: None, lsp_seen: 0, lsp_edit: now, diags: vec![] }
     }
+    fn path(&self) -> Option<&Path> {
+        self.buf.path.as_deref()
+    }
     fn lang(&self) -> Option<Lang> {
         self.buf.path.as_deref().and_then(lang_for_path)
+    }
+    /// The name of the language in `[language.NAME]` of the config file.
+    fn lang_name(&self) -> Option<&'static str> {
+        self.lang().map(Lang::name)
     }
     fn name(&self) -> String {
         self.buf
@@ -90,7 +97,8 @@ struct Node {
     open: bool,
 }
 
-fn list_dir(dir: &Path, depth: usize) -> Vec<Node> {
+/// The files and folders of `dir`. A name that starts with a dot shows only if `hidden` is set, and `.git` never shows.
+fn list_dir(dir: &Path, depth: usize, hidden: bool) -> Vec<Node> {
     let mut v: Vec<Node> = fs::read_dir(dir)
         .into_iter()
         .flatten()
@@ -98,7 +106,7 @@ fn list_dir(dir: &Path, depth: usize) -> Vec<Node> {
         .filter(|e| {
             let n = e.file_name();
             let n = n.to_string_lossy();
-            !n.starts_with('.') && n != "target"
+            (!n.starts_with('.') || (hidden && n != ".git")) && n != "target"
         })
         .map(|e| Node { dir: e.path().is_dir(), path: e.path(), depth, open: false })
         .collect();
@@ -167,6 +175,8 @@ struct App {
     next_backup: Instant,
     next_poll: Instant,
     side_id: String,
+    /// The config file of the user. The Settings dialog writes the changes here.
+    config_file: Option<PathBuf>,
     side_file: Option<PathBuf>,
     side_was_shown: bool,
     next_side: Instant,
@@ -178,7 +188,7 @@ struct App {
     pane: usize,            // the focused pane
     pane_rects: Vec<Rect>,  // where the panes were drawn
     root: PathBuf, // the folder of the sidebar
-    servers: HashMap<&'static str, lsp::State>, // by language name
+    servers: HashMap<String, lsp::State>, // by server name
     req: Option<(u64, Req)>,                    // the question that a server has to answer
     auto_complete: Option<AutoComplete>,
     complete_req: Option<CompleteReq>,
@@ -214,7 +224,7 @@ impl App {
         let mut app = Self {
             docs: vec![],
             active: 0,
-            tree: list_dir(&std::env::current_dir().unwrap_or_default(), 0),
+            tree: list_dir(&std::env::current_dir().unwrap_or_default(), 0, cfg.show_hidden),
             sel: 0,
             sidebar: cfg.sidebar,
             side_width: cfg.sidebar_width,
@@ -234,6 +244,7 @@ impl App {
             next_backup: Instant::now(),
             next_poll: Instant::now() + disk::POLL,
             side_id: owner::new_id(),
+            config_file: config::Config::path(),
             side_file: owner::path_for(&std::env::current_dir().unwrap_or_default()),
             side_was_shown: false,
             next_side: Instant::now(),
@@ -302,7 +313,7 @@ impl App {
         (d.sx, d.sy) = (sx, sy.min(d.buf.line_count() - 1));
         if let Some(&area) = self.pane_rects.get(i) {
             self.edit_area = area;
-            self.gutter = (d.buf.line_count().to_string().len() as u16 + 4).max(6);
+            self.gutter = draw::gutter_width(d.buf.line_count(), self.cfg.line_numbers);
         }
         self.focus = Focus::Editor;
     }
@@ -483,24 +494,21 @@ impl App {
                 .map_or(self.tree.len(), |p| i + 1 + p);
             self.tree.drain(i + 1..end);
         } else {
-            let kids = list_dir(&path, depth + 1);
+            let kids = list_dir(&path, depth + 1, self.cfg.show_hidden);
             self.tree.splice(i + 1..i + 1, kids);
         }
         self.tree[i].open = !open;
     }
 
     fn follow_cursor(&mut self) {
-        let tab = self.cfg.tab_size;
+        let margin = self.cfg.scroll_margin;
+        let tab = self.cfg.tab_size_for(self.docs[self.active].lang_name());
         let h = self.edit_area.height as usize;
         let w = self.edit_area.width.saturating_sub(self.gutter + 1) as usize; // one column is the scrollbar
         let d = self.doc();
         let (l, c) = d.buf.line_col();
         if h > 0 {
-            if l < d.sy {
-                d.sy = l;
-            } else if l >= d.sy + h {
-                d.sy = l + 1 - h;
-            }
+            d.sy = scroll_top(d.sy, l, h, margin.min(h.saturating_sub(1) / 2), d.buf.line_count());
         }
         if w > 0 {
             let col = width::cell_at(&d.buf.line_text(l), c, tab);
@@ -518,23 +526,26 @@ impl App {
     /// the text of the active file in sync.
     fn tick_lsp(&mut self) {
         let d = &self.docs[self.active];
-        if let (Some(lang), Some(_)) = (d.lang(), d.buf.path.as_ref())
-            && !self.servers.contains_key(lang.name())
-                && let Some(cmd) = lsp::command_for(lang, &self.cfg.lsp) {
-                    let state = if !lsp::exists(&cmd[0]) {
-                        lsp::State::Missing(cmd[0].clone())
-                    } else {
-                        match zein_lsp::Client::start(&cmd, &self.root) {
-                            Ok(c) => lsp::State::Running(c),
-                            Err(_) => lsp::State::Stopped(cmd[0].clone()),
+        if let Some(spec) = d.buf.path.as_deref().and_then(|p| lsp::spec_for(p, &self.cfg.lsp))
+            && !self.servers.contains_key(&spec.key) {
+                    let cmd = spec.cmd;
+                    let state = match lsp::find_program(&cmd[0], &self.root) {
+                        None => lsp::State::Missing(cmd[0].clone()),
+                        Some(program) => {
+                            let mut full = cmd.clone();
+                            full[0] = program.to_string_lossy().into_owned();
+                            match zein_lsp::Client::start_with(&full, &self.root, lsp::init_options(&spec.key, &self.root)) {
+                                Ok(c) => lsp::State::Running(c),
+                                Err(_) => lsp::State::Stopped(cmd[0].clone()),
+                            }
                         }
                     };
-                    self.servers.insert(lang.name(), state);
+                    self.servers.insert(spec.key, state);
                 }
         let mut events = vec![];
-        for (&name, st) in &mut self.servers {
+        for (name, st) in &mut self.servers {
             if let lsp::State::Running(c) = st {
-                events.extend(c.poll().into_iter().map(|e| (name, e)));
+                events.extend(c.poll().into_iter().map(|e| (name.clone(), e)));
             }
         }
         for (name, e) in events {
@@ -567,13 +578,13 @@ impl App {
             d.lsp_seen = version;
             d.lsp_edit = Instant::now();
         }
-        let (Some(lang), Some(path)) = (d.lang(), lsp_path(d)) else { return };
-        let Some(lsp::State::Running(c)) = self.servers.get_mut(lang.name()) else { return };
+        let (Some(spec), Some(path)) = (d.path().and_then(|p| lsp::spec_for(p, &self.cfg.lsp)), lsp_path(d)) else { return };
+        let Some(lsp::State::Running(c)) = self.servers.get_mut(&spec.key) else { return };
         if !c.is_ready() {
             return;
         }
         if !d.lsp_opened {
-            c.open(&path, lsp::language_id(lang), version as i64, &d.buf.text());
+            c.open(&path, &spec.id, version as i64, &d.buf.text());
             if c.sync_kind() == SyncKind::Incremental {
                 d.buf.track_text_changes();
             }
@@ -595,18 +606,19 @@ impl App {
     fn lsp_saved(&mut self, i: usize) {
         self.sync_doc(i, true);
         let d = &self.docs[i];
-        if let (Some(lang), Some(path)) = (d.lang(), lsp_path(d))
-            && let Some(lsp::State::Running(c)) = self.servers.get_mut(lang.name())
+        if let (Some(spec), Some(path)) = (d.path().and_then(|p| lsp::spec_for(p, &self.cfg.lsp)), lsp_path(d))
+            && let Some(lsp::State::Running(c)) = self.servers.get_mut(&spec.key)
                 && c.is_ready() && d.lsp_opened {
                     c.save(&path);
                 }
     }
 
-    fn on_lsp_event(&mut self, name: &'static str, e: LspEvent) {
+    fn on_lsp_event(&mut self, name: String, e: LspEvent) {
         match e {
             LspEvent::Ready => {}
             LspEvent::Exited => {
-                self.servers.insert(name, lsp::State::Stopped(name.to_string()));
+                let state = lsp::State::Stopped(name.clone());
+                self.servers.insert(name, state);
             }
             LspEvent::Diagnostics { path, items } => {
                 if let Some(d) = self.docs.iter_mut().find(|d| lsp_path(d).as_deref() == Some(&path)) {
@@ -646,13 +658,13 @@ impl App {
     fn lsp_request(&mut self, req: Req) {
         self.sync_doc(self.active, true);
         let d = &self.docs[self.active];
-        let (Some(lang), Some(path)) = (d.lang(), lsp_path(d)) else {
+        let (Some(spec), Some(path)) = (d.path().and_then(|p| lsp::spec_for(p, &self.cfg.lsp)), lsp_path(d)) else {
             self.msg = "No language server for this file.".into();
             return;
         };
         let (line, col) = d.buf.line_col();
         let col = zein_lsp::utf16_col(&d.buf.line_text(line), col);
-        match self.servers.get_mut(lang.name()) {
+        match self.servers.get_mut(&spec.key) {
             Some(lsp::State::Running(c)) if c.is_ready() => {
                 let id = match req {
                     Req::Definition => c.definition(&path, line, col),
@@ -682,8 +694,8 @@ impl App {
     }
 
     fn active_completion_server(&self) -> Option<&zein_lsp::Client> {
-        let lang = self.docs[self.active].lang()?;
-        match self.servers.get(lang.name()) {
+        let spec = lsp::spec_for(self.docs[self.active].path()?, &self.cfg.lsp)?;
+        match self.servers.get(&spec.key) {
             Some(lsp::State::Running(c)) if c.is_ready() && c.can_complete() => Some(c),
             _ => None,
         }
@@ -711,6 +723,7 @@ impl App {
 
     fn maybe_auto_complete(&mut self, typed: char) {
         if self.focus != Focus::Editor
+            || !self.cfg.auto_complete
             || self.start.is_some()
             || !self.docs[self.active].buf.extra_selections().is_empty()
         {
@@ -776,7 +789,7 @@ impl App {
         self.auto_complete = None;
         self.sync_doc(self.active, true);
         let d = &self.docs[self.active];
-        let (Some(lang), Some(path)) = (d.lang(), lsp_path(d)) else {
+        let (Some(spec), Some(path)) = (d.path().and_then(|p| lsp::spec_for(p, &self.cfg.lsp)), lsp_path(d)) else {
             if manual {
                 self.msg = "No language server for this file.".into();
             }
@@ -787,7 +800,7 @@ impl App {
         let start_col = ident_start(&text, col);
         let utf16 = zein_lsp::utf16_col(&text, col);
         let (doc_id, version) = (d.id, d.buf.version());
-        match self.servers.get_mut(lang.name()) {
+        match self.servers.get_mut(&spec.key) {
             Some(lsp::State::Running(c)) if c.is_ready() && (manual || c.can_complete()) => {
                 let id = c.completion_with(&path, line, utf16, trigger);
                 self.complete_req = Some(CompleteReq { id, doc: doc_id, line, start_col, version, manual });
@@ -958,7 +971,7 @@ impl App {
         }
         // A server can send problems at any time.
         let lsp = self.servers.values().any(|s| matches!(s, lsp::State::Running(_))).then_some(Duration::from_millis(100));
-        lsp.into_iter().chain(self.backup_delay()).chain(self.poll_delay()).chain(self.side_delay()).min()
+        lsp.into_iter().chain(self.backup_delay()).chain(self.poll_delay()).chain(self.autosave_delay()).chain(self.side_delay()).min()
     }
 }
 
@@ -1071,6 +1084,58 @@ fn sync_delay(kind: SyncKind, lines: usize) -> Duration {
     }
 }
 
+/// The first visible line, so that `line` stays `margin` lines away from the top and the bottom edge.
+/// The margin stops at the start and the end of the file.
+fn scroll_top(top: usize, line: usize, height: usize, margin: usize, lines: usize) -> usize {
+    let above = line.saturating_sub(margin);
+    let below = (line + margin).min(lines.saturating_sub(1));
+    if above < top {
+        above
+    } else if below >= top + height {
+        below + 1 - height
+    } else {
+        top
+    }
+}
+
+#[cfg(test)]
+mod scroll_tests {
+    use super::*;
+
+    #[test]
+    fn the_view_keeps_a_margin_around_the_cursor() {
+        // 10 rows, 100 lines. Margin 0 scrolls only when the cursor leaves the view.
+        assert_eq!(scroll_top(0, 9, 10, 0, 100), 0);
+        assert_eq!(scroll_top(0, 10, 10, 0, 100), 1);
+        // Margin 3: the cursor on row 7 (line 7) is too near the bottom edge.
+        assert_eq!(scroll_top(0, 6, 10, 3, 100), 0);
+        assert_eq!(scroll_top(0, 7, 10, 3, 100), 1);
+        assert_eq!(scroll_top(20, 22, 10, 3, 100), 19);
+        // The margin does not go past the first or the last line.
+        assert_eq!(scroll_top(5, 0, 10, 3, 100), 0);
+        assert_eq!(scroll_top(90, 99, 10, 3, 100), 90);
+        assert_eq!(scroll_top(0, 99, 10, 3, 100), 90);
+    }
+}
+
+#[cfg(test)]
+mod tree_tests {
+    use super::*;
+
+    #[test]
+    fn hidden_files_show_only_when_asked_and_git_never_shows() {
+        let dir = tempfile::tempdir().unwrap();
+        for d in [".git", ".config", "target", "src"] {
+            fs::create_dir(dir.path().join(d)).unwrap();
+        }
+        fs::write(dir.path().join(".env"), "").unwrap();
+        fs::write(dir.path().join("a.txt"), "").unwrap();
+        let names = |hidden| list_dir(dir.path(), 0, hidden).into_iter().map(|n| n.path.file_name().unwrap().to_string_lossy().into_owned()).collect::<Vec<_>>();
+        assert_eq!(names(false), ["src", "a.txt"]);
+        assert_eq!(names(true), [".config", "src", ".env", "a.txt"]);
+    }
+}
+
 #[cfg(test)]
 mod sync_tests {
     use super::*;
@@ -1083,6 +1148,73 @@ mod sync_tests {
         assert_eq!(ms(SyncKind::Full, 10_000_000), 1000);
         assert_eq!(ms(SyncKind::Incremental, 10_000_000), 150);
         assert_eq!(ms(SyncKind::None, 10_000_000), 150);
+    }
+}
+
+#[cfg(test)]
+mod settings_tests {
+    use super::*;
+    use config::{Config, SETTINGS};
+    use crossterm::event::KeyCode;
+
+    fn app(dir: &Path) -> App {
+        let mut app = App::new(vec![], Config::parse("").0);
+        app.config_file = Some(dir.join("config.toml"));
+        app
+    }
+
+    fn row(key: &str) -> usize {
+        SETTINGS.iter().position(|s| s.key == key).unwrap()
+    }
+
+    #[test]
+    fn a_change_works_at_once_and_goes_to_the_config_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app(dir.path());
+        std::fs::write(dir.path().join("config.toml"), "# mine\ntab_size = 2\n\n[colors]\nkeyword = \"#ff0000\"\n").unwrap();
+        app.cfg.tab_size = 2;
+        app.settings_key(row("tab_size"), KeyCode::Right);
+        app.settings_key(row("tab_size"), KeyCode::Right);
+        app.settings_key(row("tab_size"), KeyCode::Left);
+        assert_eq!(app.cfg.tab_size, 3);
+        app.settings_key(row("scroll_margin"), KeyCode::Enter);
+        app.settings_key(row("line_numbers"), KeyCode::Char(' '));
+        assert_eq!((app.cfg.scroll_margin, app.cfg.line_numbers), (1, false));
+        let text = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
+        assert_eq!(text, "# mine\ntab_size = 3\nscroll_margin = 1\nline_numbers = false\n\n[colors]\nkeyword = \"#ff0000\"\n");
+        assert!(app.msg.is_empty(), "{}", app.msg);
+    }
+
+    #[test]
+    fn some_settings_change_the_screen_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app(dir.path());
+        app.settings_key(row("theme"), KeyCode::Right);
+        assert_eq!(app.cfg.theme.name, "zein-dark");
+        app.settings_key(row("sidebar_width"), KeyCode::Right);
+        assert_eq!(app.side_width, 30);
+        app.settings_key(row("sidebar"), KeyCode::Right);
+        assert!(!app.sidebar);
+    }
+
+    #[test]
+    fn the_dialog_lists_every_setting_and_scrolls() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app(dir.path());
+        let last = SETTINGS.len();
+        app.overlay = Some(Overlay::Settings(last));
+        let d = app.dialog(24, 14);
+        assert_eq!(d["selected"], last);
+        let rows = d["rows"].as_array().unwrap();
+        assert!(rows.len() < last + 1, "a short window shows part of the list");
+        assert_eq!(d["rows"][rows.len() - 1][0], "Edit config.toml");
+        assert_eq!(d["offset"].as_u64().unwrap() as usize + rows.len(), last + 1);
+        app.overlay = Some(Overlay::Settings(row("auto_pairs")));
+        let d = app.dialog(100, 60);
+        assert_eq!(d["rows"].as_array().unwrap().len(), last + 1);
+        assert_eq!(d["rows"][row("auto_pairs")], serde_json::json!(["Auto pairs", "On"]));
+        assert!(d["sub"].as_str().unwrap().starts_with("Editor"));
+        assert!(d["hint"].as_str().unwrap().contains("closing"));
     }
 }
 
@@ -1137,7 +1269,7 @@ mod completion_tests {
         );
         let cmd = ["sh".to_string(), "-c".to_string(), script];
         let client = zein_lsp::Client::start(&cmd, Path::new(".")).unwrap();
-        app.servers.insert("rust", lsp::State::Running(client));
+        app.servers.insert("rust".into(), lsp::State::Running(client));
         let deadline = Instant::now() + Duration::from_secs(3);
         while Instant::now() < deadline {
             app.tick_lsp();
@@ -1241,7 +1373,7 @@ mod completion_tests {
         // Cursor moves to another line before the server answers.
         app.doc().buf.set_cursor_at(1, 0, false);
         app.on_lsp_event(
-            "rust",
+            "rust".into(),
             LspEvent::Completion {
                 id: 9,
                 items: vec![item("foo", "foo")],

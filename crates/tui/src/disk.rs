@@ -111,6 +111,7 @@ impl App {
         }
         let expected = self.save_confirm.take().filter(|(id, _)| *id == d.id)
             .map_or(d.buf.revision(), |(_, revision)| revision);
+        d.buf.tidy(self.cfg.trim_trailing_whitespace, self.cfg.final_newline);
         d.saving = true;
         self.msg = "Saving...".into();
         self.disk_pending += 1;
@@ -141,9 +142,19 @@ impl App {
         self.disk.is_some().then(|| self.next_poll.saturating_duration_since(Instant::now()))
     }
 
+    /// Time until the active file is saved by itself. `None` if the setting is off or nothing waits.
+    pub(super) fn autosave_delay(&self) -> Option<Duration> {
+        let d = &self.docs[self.active];
+        (self.cfg.autosave_delay > 0 && d.buf.is_dirty() && d.buf.path.is_some() && !d.saving && !d.check_failed && self.disk.is_some())
+            .then(|| Duration::from_secs(self.cfg.autosave_delay).saturating_sub(d.git_edit.elapsed()))
+    }
+
     pub(super) fn tick_disk(&mut self) {
+        if self.autosave_delay() == Some(Duration::ZERO) {
+            self.request_save();
+        }
         if Instant::now() >= self.next_poll {
-            self.next_poll = Instant::now() + POLL;
+            self.next_poll = Instant::now() + Duration::from_secs(self.cfg.reload_interval);
             // A file with unsaved edits is not polled: the warning would repeat. Saving still checks it.
             let d = &self.docs[self.active];
             if !d.buf.is_dirty() && !d.check_failed {

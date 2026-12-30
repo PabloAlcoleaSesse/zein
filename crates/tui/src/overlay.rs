@@ -1,4 +1,4 @@
-use super::{App, Focus, config::Config, git, width};
+use super::{App, Focus, config::{self, Config, Kind, SETTINGS, Spec}, git, width};
 use super::{keys::COMMANDS, menu::Menu};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use serde_json::{Value, json};
@@ -159,10 +159,6 @@ impl Completions {
     }
 }
 
-enum Setting {
-    Theme, Pairs, Indent, Side, Icons, Frame, File,
-}
-
 pub(super) enum Overlay {
     Settings(usize),
     Palette(Picker),
@@ -269,48 +265,64 @@ impl App {
         self.find_jump(from, forward);
     }
 
-    fn settings(&self) -> [(&'static str, &'static str, Setting); 7] {
-        let on = |yes| if yes { "On" } else { "Off" };
-        [
-            ("Theme", self.cfg.theme.name, Setting::Theme),
-            ("Auto pairs", on(self.cfg.auto_pairs), Setting::Pairs),
-            ("Indentation", if self.cfg.use_tabs { "Tabs" } else { "Spaces" }, Setting::Indent),
-            ("Sidebar side", if self.cfg.sidebar_right { "Right" } else { "Left" }, Setting::Side),
-            ("Icons", on(self.cfg.icons), Setting::Icons),
-            ("Frame", on(self.cfg.frame), Setting::Frame),
-            ("Edit config.toml", "Open ›", Setting::File),
-        ]
+    /// The rows of the Settings dialog: the settings of the registry, then a row that opens the config file.
+    fn settings_rows(&self) -> Vec<[String; 2]> {
+        let mut rows: Vec<[String; 2]> = SETTINGS.iter().map(|spec| {
+            [spec.label.to_string(), setting_text(spec, &self.cfg.get(spec.key).unwrap_or_default())]
+        }).collect();
+        rows.push(["Edit config.toml".into(), "Open ›".into()]);
+        rows
     }
 
-    fn settings_key(&mut self, mut selected: usize, code: KeyCode) {
-        let rows = self.settings();
+    pub(super) fn settings_key(&mut self, mut selected: usize, code: KeyCode) {
+        let last = SETTINGS.len();
         match code {
             KeyCode::Up => selected = selected.saturating_sub(1),
-            KeyCode::Down => selected = (selected + 1).min(rows.len() - 1),
-            KeyCode::Enter | KeyCode::Char(' ') => match rows[selected].2 {
-                Setting::Theme => self.cfg.theme = self.cfg.theme.next().tinted(self.terminal_bg),
-                Setting::Pairs => self.cfg.auto_pairs = !self.cfg.auto_pairs,
-                Setting::Indent => self.cfg.use_tabs = !self.cfg.use_tabs,
-                Setting::Side => self.cfg.sidebar_right = !self.cfg.sidebar_right,
-                Setting::Icons => self.cfg.icons = !self.cfg.icons,
-                Setting::Frame => self.cfg.frame = !self.cfg.frame,
-                Setting::File => {
-                    let Some(path) = Config::path() else {
-                        self.msg = "Cannot find the settings folder.".into();
-                        return;
-                    };
-                    if let Some(dir) = path.parent() && let Err(e) = std::fs::create_dir_all(dir) {
-                        self.msg = format!("Cannot open the settings folder. {e}");
-                        return;
-                    }
-                    self.open_file(path);
-                    self.focus = Focus::Editor;
+            KeyCode::Down => selected = (selected + 1).min(last),
+            KeyCode::PageUp => selected = selected.saturating_sub(8),
+            KeyCode::PageDown => selected = (selected + 8).min(last),
+            KeyCode::Home => selected = 0,
+            KeyCode::End => selected = last,
+            KeyCode::Left if selected < last => self.change_setting(&SETTINGS[selected], false),
+            KeyCode::Right | KeyCode::Enter | KeyCode::Char(' ') if selected < last => self.change_setting(&SETTINGS[selected], true),
+            KeyCode::Enter | KeyCode::Char(' ') | KeyCode::Right => {
+                let Some(path) = Config::path() else {
+                    self.msg = "Cannot find the settings folder.".into();
+                    return;
+                };
+                if let Some(dir) = path.parent() && let Err(e) = std::fs::create_dir_all(dir) {
+                    self.msg = format!("Cannot open the settings folder. {e}");
                     return;
                 }
-            },
+                self.open_file(path);
+                self.focus = Focus::Editor;
+                return;
+            }
             _ => {}
         }
         self.overlay = Some(Overlay::Settings(selected));
+    }
+
+    /// Step a setting to its next (or previous) value, use it at once and write it to the config file.
+    fn change_setting(&mut self, spec: &Spec, forward: bool) {
+        let value = self.cfg.next_value(spec, forward);
+        if let Err(e) = self.cfg.set(spec.key, &value) {
+            self.msg = e;
+            return;
+        }
+        match spec.key {
+            "theme" => self.cfg.theme = self.cfg.theme.clone().tinted(self.terminal_bg),
+            "sidebar" => self.sidebar = self.cfg.sidebar,
+            "sidebar_width" => self.side_width = self.cfg.sidebar_width,
+            "show_hidden" => {
+                let show = self.tree.get(self.sel).map(|n| n.path.clone()).unwrap_or_else(|| self.root.clone());
+                self.reload_tree(&show);
+            }
+            _ => {}
+        }
+        if let Some(path) = &self.config_file && let Err(e) = config::persist_to(path, spec.key, &value) {
+            self.msg = format!("Changed, but it is not saved: {e}");
+        }
     }
 
     pub(super) fn overlay_key(&mut self, k: KeyEvent) {
@@ -576,7 +588,7 @@ impl App {
     }
 
     pub(super) fn choose_row(&mut self, row: usize, accept: bool) {
-        let settings_count = self.settings().len();
+        let settings_count = SETTINGS.len() + 1;
         if let Some(overlay) = &mut self.overlay {
             match overlay {
                 Overlay::Settings(selected) if row < settings_count => *selected = row,
@@ -599,10 +611,12 @@ impl App {
         let visible = |s: &str| s.replace('\r', "␍").replace('\n', "↵").replace('\t', "⇥");
         match &self.overlay {
             Some(Overlay::Settings(selected)) => {
-                let shown = height.saturating_sub(7).max(1) as usize;
+                let shown = height.saturating_sub(9).max(1) as usize;
                 let offset = (selected + 1).saturating_sub(shown);
-                let rows: Vec<_> = self.settings().into_iter().skip(offset).take(shown).map(|(label, value, _)| [label, value]).collect();
-                json!({"kind":"settings","title":"Settings","rows":rows,"selected":selected,"offset":offset})
+                let rows: Vec<_> = self.settings_rows().into_iter().skip(offset).take(shown).collect();
+                let (group, help) = SETTINGS.get(*selected).map_or(("Config file", "Open the file to set more: [colors], [language.x], [lsp.x]."), |spec| (spec.group, spec.help));
+                json!({"kind":"settings","title":"Settings","sub":format!("{group}   ←→ Change   Esc Close"),"hint":help,
+                       "rows":rows,"selected":selected,"offset":offset})
             }
             Some(Overlay::Recovery) => {
                 let name = self.recoveries.front().and_then(|entry| entry.path.as_deref())
@@ -688,5 +702,16 @@ fn edit_picker(p: &mut Picker, k: &KeyEvent) {
             p.refilter();
         }
         _ => {}
+    }
+}
+
+/// How the Settings dialog shows the value of a setting.
+fn setting_text(spec: &Spec, literal: &str) -> String {
+    match (&spec.kind, literal) {
+        (Kind::Bool, "true") => "On".into(),
+        (Kind::Bool, _) => "Off".into(),
+        (Kind::Number { .. }, "0") if spec.key == "autosave_delay" => "Off".into(),
+        (Kind::Number { .. }, n) => n.to_string(),
+        (Kind::Choice(_), text) => text.trim_matches('"').to_string(),
     }
 }
