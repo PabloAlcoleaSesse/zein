@@ -791,7 +791,7 @@ dependencies = [
 
 [[package]]
 name = "zein-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "regex",
  "ropey",
@@ -800,21 +800,21 @@ dependencies = [
 
 [[package]]
 name = "zein-lsp"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "zein-plugin"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "mlua",
 ]
 
 [[package]]
 name = "zein-remote"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde_json",
  "tempfile",
@@ -822,7 +822,7 @@ dependencies = [
 
 [[package]]
 name = "zein-syntax"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "tree-sitter",
  "tree-sitter-astro-next",
@@ -848,7 +848,7 @@ dependencies = [
 
 [[package]]
 name = "zein-tui"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "crossterm",
  "libc",
