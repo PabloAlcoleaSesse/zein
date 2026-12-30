@@ -9,7 +9,7 @@ use zein_lsp::CompletionItem;
 pub(super) struct Picker {
     title: &'static str,
     query: String,
-    items: Vec<(String, String)>, // label, text at the right side
+    pub(super) items: Vec<(String, String)>, // label, text at the right side
     hits: Vec<usize>,             // indexes of `items`, best first
     sel: usize,                   // position in `hits`
     loading: Option<FileLoad>,
@@ -36,7 +36,7 @@ impl Picker {
         self.sel = 0;
     }
 
-    fn selected(&self) -> Option<usize> {
+    pub(super) fn selected(&self) -> Option<usize> {
         self.hits.get(self.sel).copied()
     }
 }
@@ -173,6 +173,10 @@ pub(super) enum Overlay {
     Recovery,
     Source,
     Targets(Box<super::run_menu::TargetsUi>),
+    /// References, symbols and fixes from a language server.
+    List(Box<super::lsp_edit::ListUi>),
+    /// The new name for a rename.
+    Rename(String),
 }
 
 impl App {
@@ -470,6 +474,26 @@ impl App {
                 }
                 _ => self.overlay = Some(Overlay::Name(bar)),
             },
+            Some(Overlay::List(mut l)) => {
+                if k.code == KeyCode::Enter {
+                    self.choose_entry(*l);
+                } else {
+                    edit_picker(&mut l.picker, &k);
+                    self.overlay = Some(Overlay::List(l));
+                }
+            }
+            Some(Overlay::Rename(mut name)) => match k.code {
+                KeyCode::Enter => self.rename_to(name),
+                KeyCode::Backspace => {
+                    name.pop();
+                    self.overlay = Some(Overlay::Rename(name));
+                }
+                KeyCode::Char(c) if !ctrl && !alt => {
+                    name.push(c);
+                    self.overlay = Some(Overlay::Rename(name));
+                }
+                _ => self.overlay = Some(Overlay::Rename(name)),
+            },
             Some(Overlay::Goto(mut n)) => match k.code {
                 KeyCode::Enter => {
                     let line = n.parse::<usize>().unwrap_or(1).max(1) - 1;
@@ -553,6 +577,15 @@ impl App {
                 p.refilter();
                 return;
             }
+            Some(Overlay::List(l)) => {
+                l.picker.query.push_str(line);
+                l.picker.refilter();
+                return;
+            }
+            Some(Overlay::Rename(name)) => {
+                name.push_str(line);
+                return;
+            }
             Some(Overlay::Find(fb)) => {
                 if fb.field == 0 {
                     fb.query.push_str(text);
@@ -596,6 +629,7 @@ impl App {
             match overlay {
                 Overlay::Settings(selected) if row < settings_count => *selected = row,
                 Overlay::Palette(p) | Overlay::Files(p) if row < p.hits.len() => p.sel = row,
+                Overlay::List(l) if row < l.picker.hits.len() => l.picker.sel = row,
                 Overlay::Menu(m) if row < m.rows.len() => m.sel = row,
                 Overlay::Search(s) if row < s.hits.len() => s.sel = row,
                 Overlay::Complete(c) if row < c.hits.len() => c.sel = row,
@@ -635,13 +669,9 @@ impl App {
             }
             Some(Overlay::Source) => self.source_dialog(width, height),
             Some(Overlay::Targets(ui)) => ui.dialog(height),
-            Some(Overlay::Palette(p) | Overlay::Files(p)) => {
-                let shown = height.saturating_sub(7).clamp(1, 12) as usize;
-                let offset = (p.sel + 1).saturating_sub(shown);
-                let rows: Vec<_> = p.hits.iter().skip(offset).take(shown).map(|&i| &p.items[i]).collect();
-                json!({"kind":"picker","title":p.title,"query":p.query,"rows":rows,"offset":offset,
-                       "selected":p.sel,"count":p.hits.len(),"busy":p.loading.is_some()})
-            }
+            Some(Overlay::Palette(p) | Overlay::Files(p)) => picker_json(p, height),
+            Some(Overlay::List(l)) => picker_json(&l.picker, height),
+            Some(Overlay::Rename(name)) => json!({"kind":"prompt","title":"Rename to","query":name,"hint":"Enter Rename   Esc Cancel"}),
             Some(Overlay::Search(s)) => {
                 let shown = height.saturating_sub(7).clamp(1, 18) as usize;
                 let offset = (s.sel + 1).saturating_sub(shown);
@@ -717,4 +747,12 @@ fn setting_text(spec: &Spec, literal: &str) -> String {
         (Kind::Number { .. }, n) => n.to_string(),
         (Kind::Choice(_), text) => text.trim_matches('"').to_string(),
     }
+}
+
+fn picker_json(p: &Picker, height: u16) -> Value {
+    let shown = height.saturating_sub(7).clamp(1, 12) as usize;
+    let offset = (p.sel + 1).saturating_sub(shown);
+    let rows: Vec<_> = p.hits.iter().skip(offset).take(shown).map(|&i| &p.items[i]).collect();
+    json!({"kind":"picker","title":p.title,"query":p.query,"rows":rows,"offset":offset,
+           "selected":p.sel,"count":p.hits.len(),"busy":p.loading.is_some()})
 }

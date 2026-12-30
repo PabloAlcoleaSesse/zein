@@ -942,3 +942,40 @@ fn goto_char_moves_the_cursor_and_drops_the_selection() {
     b.goto_char(999);
     assert_eq!(b.cursor(), b.len_chars());
 }
+
+#[test]
+fn edit_ranges_applies_server_edits_as_one_undo_step() {
+    let mut b = Buffer::from_str("fn  main( ) {\n  x ;\n}\n");
+    b.set_cursor_at(1, 3, false);
+    // The edits come in any order. Positions are chars of the text before the edits.
+    let n = b.edit_ranges(vec![
+        (17, 19, ";".into()),
+        (2, 4, " ".into()),
+        (8, 11, "()".into()),
+    ]);
+    assert_eq!(n, 3);
+    assert_eq!(b.text(), "fn main() {\n  x;\n}\n");
+    assert_eq!(b.line_col(), (1, 3), "the cursor stays on its text");
+    b.undo();
+    assert_eq!(b.text(), "fn  main( ) {\n  x ;\n}\n");
+    b.redo();
+    assert_eq!(b.text(), "fn main() {\n  x;\n}\n");
+}
+
+#[test]
+fn edit_ranges_skips_edits_that_change_nothing_and_ones_that_overlap() {
+    let mut b = Buffer::from_str("abcdef");
+    let v = b.version();
+    assert_eq!(
+        b.edit_ranges(vec![(1, 3, "bc".into()), (9, 12, "x".into())]),
+        0,
+        "no change, and out of range"
+    );
+    assert_eq!(b.version(), v);
+    assert_eq!(
+        b.edit_ranges(vec![(0, 3, "X".into()), (2, 5, "Y".into())]),
+        1,
+        "the second one overlaps the first"
+    );
+    assert_eq!(b.text(), "Xdef");
+}

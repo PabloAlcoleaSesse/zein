@@ -60,7 +60,7 @@ impl App {
         }
     }
 
-    fn jump_to(&mut self, place: Place) {
+    pub(super) fn jump_to(&mut self, place: Place) {
         self.open_file(place.path);
         let b = &mut self.doc().buf;
         b.set_cursor_at(place.line, place.col, false);

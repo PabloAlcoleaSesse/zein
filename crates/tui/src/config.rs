@@ -302,6 +302,8 @@ pub struct Config {
     pub scroll_margin: usize,
     pub trim_trailing_whitespace: bool,
     pub final_newline: bool,
+    /// Ask the language server to format the file before each save.
+    pub format_on_save: bool,
     /// Save a changed file after this many seconds without an edit. 0 means never.
     pub autosave_delay: u64,
     pub line_numbers: bool,
@@ -351,6 +353,7 @@ pub const SETTINGS: &[Spec] = &[
     Spec { key: "scroll_margin", label: "Scroll margin", group: "Editor", kind: Kind::Number { min: 0, max: 20, step: 1 }, help: "Lines kept above and below the cursor when the view scrolls." },
     Spec { key: "trim_trailing_whitespace", label: "Trim spaces at line ends", group: "Editor", kind: Kind::Bool, help: "Remove spaces at the end of each line when you save." },
     Spec { key: "final_newline", label: "Final newline", group: "Editor", kind: Kind::Bool, help: "End the file with a line break when you save." },
+    Spec { key: "format_on_save", label: "Format on save", group: "Editor", kind: Kind::Bool, help: "Ask the language server to format the file when you save. Autosave does not format." },
     Spec { key: "autosave_delay", label: "Autosave after (seconds)", group: "Editor", kind: Kind::Number { min: 0, max: 600, step: 5 }, help: "Save a changed file after this long without typing. 0 is off." },
     Spec { key: "line_numbers", label: "Line numbers", group: "View", kind: Kind::Bool, help: "Show the number of each line." },
     Spec { key: "highlight_line", label: "Highlight the current line", group: "View", kind: Kind::Bool, help: "Give the line of the cursor its own background." },
@@ -416,6 +419,7 @@ impl Config {
             "scroll_margin" => self.scroll_margin.to_string(),
             "trim_trailing_whitespace" => bool(self.trim_trailing_whitespace),
             "final_newline" => bool(self.final_newline),
+            "format_on_save" => bool(self.format_on_save),
             "autosave_delay" => self.autosave_delay.to_string(),
             "line_numbers" => bool(self.line_numbers),
             "highlight_line" => bool(self.highlight_line),
@@ -464,6 +468,7 @@ impl Config {
             scroll_margin: 0,
             trim_trailing_whitespace: false,
             final_newline: false,
+            format_on_save: false,
             autosave_delay: 0,
             line_numbers: true,
             highlight_line: true,
@@ -498,7 +503,7 @@ impl Config {
                 continue;
             };
             let (key, value) = (key.trim(), value.trim());
-            const FOR_PROJECTS: &[&str] = &["tab_size", "use_tabs", "auto_pairs", "auto_complete", "scroll_margin", "trim_trailing_whitespace", "final_newline"];
+            const FOR_PROJECTS: &[&str] = &["tab_size", "use_tabs", "auto_pairs", "auto_complete", "scroll_margin", "trim_trailing_whitespace", "final_newline", "format_on_save"];
             let allowed = !project || (section.is_empty() && FOR_PROJECTS.contains(&key)) || section.starts_with("language.");
             let result = match section.as_str() {
                 _ if !allowed => Err(format!("`{key}` is not allowed in a project file")),
@@ -548,6 +553,7 @@ impl Config {
             "auto_complete" => self.auto_complete = parse_bool(value)?,
             "trim_trailing_whitespace" => self.trim_trailing_whitespace = parse_bool(value)?,
             "final_newline" => self.final_newline = parse_bool(value)?,
+            "format_on_save" => self.format_on_save = parse_bool(value)?,
             "line_numbers" => self.line_numbers = parse_bool(value)?,
             "highlight_line" => self.highlight_line = parse_bool(value)?,
             "show_hidden" => self.show_hidden = parse_bool(value)?,

@@ -9,6 +9,7 @@ mod git;
 mod highlight;
 mod keys;
 mod lsp;
+mod lsp_edit;
 mod menu;
 mod overlay;
 mod nav;
@@ -179,6 +180,8 @@ struct App {
     /// The config file of the user. The Settings dialog writes the changes here.
     config_file: Option<PathBuf>,
     nav: nav::Nav,
+    /// A language server request that waits for its answer (format, rename, references, fixes, symbols).
+    pending: Option<lsp_edit::Pending>,
     side_file: Option<PathBuf>,
     side_was_shown: bool,
     next_side: Instant,
@@ -248,6 +251,7 @@ impl App {
             side_id: owner::new_id(),
             config_file: config::Config::path(),
             nav: nav::Nav::default(),
+            pending: None,
             side_file: owner::path_for(&std::env::current_dir().unwrap_or_default()),
             side_was_shown: false,
             next_side: Instant::now(),
@@ -556,6 +560,7 @@ impl App {
             self.on_lsp_event(name, e);
         }
         self.sync_doc(self.active, false);
+        self.tick_pending();
         if let Some(pending) = self.auto_complete
             && Instant::now() >= pending.at
         {
@@ -643,6 +648,7 @@ impl App {
                     None => self.msg = "No definition found.".into(),
                 }
             }
+            e @ (LspEvent::Format { .. } | LspEvent::References { .. } | LspEvent::Rename { .. } | LspEvent::Actions { .. } | LspEvent::Symbols { .. } | LspEvent::Failed { .. }) => self.lsp_answer(e),
             LspEvent::Hover { id, text } if self.req == Some((id, Req::Hover)) => {
                 self.req = None;
                 match text {
@@ -976,7 +982,7 @@ impl App {
         }
         // A server can send problems at any time.
         let lsp = self.servers.values().any(|s| matches!(s, lsp::State::Running(_))).then_some(Duration::from_millis(100));
-        lsp.into_iter().chain(self.backup_delay()).chain(self.poll_delay()).chain(self.autosave_delay()).chain(self.side_delay()).min()
+        lsp.into_iter().chain(self.backup_delay()).chain(self.poll_delay()).chain(self.autosave_delay()).chain(self.pending_delay()).chain(self.side_delay()).min()
     }
 }
 

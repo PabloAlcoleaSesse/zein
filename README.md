@@ -87,6 +87,11 @@ Press `Ctrl+K` (or `F1`) to open the command palette. Type a part of a command n
 | Ctrl+] | Go to the matching bracket. The two brackets of a pair show in bold when the cursor is at one |
 | Ctrl+O / Ctrl+Shift+O | Go back to the place before a jump (definition, go to line, file finder, project search) / go forward again |
 | F12 | Go to definition (language server) |
+| Shift+F12 | Find references. A list opens: type to filter, Enter jumps |
+| F6 | Rename the symbol under the cursor in all files. Files that were not open open in new tabs, unsaved |
+| F7 | Format the file with the language server. One undo step. The setting `format_on_save` does it at each save |
+| F4 | Show the fixes and refactorings of the server for the cursor or the selection (also the quick fixes of a problem) |
+| F9 | Go to a symbol in this file (function, class...) |
 | F2 | Show information about the code under the cursor |
 | F5 | Run the file or project |
 | Shift+F5 | Open the run targets: pick one to run it, or edit it (see below) |

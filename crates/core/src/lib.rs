@@ -291,6 +291,15 @@ impl Buffer {
     pub fn line_count(&self) -> usize {
         self.rope.len_lines()
     }
+    /// The line of the char `pos`.
+    pub fn line_of(&self, pos: usize) -> usize {
+        self.rope.char_to_line(pos.min(self.rope.len_chars()))
+    }
+    /// The text of the chars `start..end`.
+    pub fn slice_text(&self, start: usize, end: usize) -> String {
+        let len = self.rope.len_chars();
+        self.rope.slice(start.min(len)..end.min(len)).to_string()
+    }
     pub fn line_start(&self, line: usize) -> usize {
         self.rope.line_to_char(line)
     }
@@ -430,7 +439,7 @@ impl Buffer {
     }
 
     /// The word around `pos`, as a char range.
-    fn word_at(&self, pos: usize) -> Option<(usize, usize)> {
+    pub fn word_at(&self, pos: usize) -> Option<(usize, usize)> {
         let word = |c: char| c.is_alphanumeric() || c == '_';
         let (mut start, mut end) = (pos, pos);
         while start > 0 && word(self.rope.char(start - 1)) {
@@ -1021,6 +1030,31 @@ impl Buffer {
             cursor_after: cursor,
         });
         self.finish_edit(cursor, anchor);
+    }
+
+    /// Apply edits `(start, end, new text)` in char positions of the current text, as one undo step. The edits
+    /// can come in any order. One that overlaps an earlier one, one outside the text and one that changes nothing
+    /// are skipped. It returns the number of edits that it made.
+    pub fn edit_ranges(&mut self, mut edits: Vec<(usize, usize, String)>) -> usize {
+        edits.sort_by_key(|e| (e.0, e.1));
+        let len = self.rope.len_chars();
+        let mut done: Vec<(usize, String, String)> = vec![];
+        let mut until = 0;
+        for (start, end, text) in edits {
+            if start > end || end > len || start < until {
+                continue;
+            }
+            let removed = self.rope.slice(start..end).to_string();
+            if removed != text {
+                done.push((start, removed, text));
+                until = end;
+            }
+        }
+        let n = done.len();
+        if n > 0 {
+            self.record_mapped(done);
+        }
+        n
     }
 
     /// Comment the touched lines with `open` (and `close` after the text, for languages that need it), or

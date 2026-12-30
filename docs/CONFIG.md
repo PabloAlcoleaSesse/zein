@@ -23,6 +23,7 @@ auto_complete = true  # open the completion list while you type (Ctrl+Space alwa
 scroll_margin = 0     # 0 to 20 lines kept above and below the cursor when the view scrolls
 trim_trailing_whitespace = false  # remove spaces at the end of each line when you save
 final_newline = false # end the file with a line break when you save
+format_on_save = false # ask the language server to format the file when you save
 autosave_delay = 0    # seconds without typing before Zein saves a changed file. 0 is off
 line_numbers = true
 highlight_line = true # give the line of the cursor its own background

@@ -58,6 +58,11 @@ pub(super) enum Cmd {
     MatchBracket,
     Back,
     Forward,
+    Format,
+    Rename,
+    References,
+    Actions,
+    Symbols,
 }
 
 /// Every command with its name and key. The palette shows this list.
@@ -107,6 +112,11 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
     (Cmd::MatchBracket, "Go to the matching bracket", "Ctrl+]"),
     (Cmd::Back, "Go back to the place before the jump", "Ctrl+O"),
     (Cmd::Forward, "Go forward again", "Ctrl+Shift+O"),
+    (Cmd::Format, "Format the file (language server)", "F7"),
+    (Cmd::Rename, "Rename the symbol (language server)", "F6"),
+    (Cmd::References, "Find references (language server)", "Shift+F12"),
+    (Cmd::Actions, "Show fixes and refactorings (language server)", "F4"),
+    (Cmd::Symbols, "Go to a symbol in the file (language server)", "F9"),
     (Cmd::Complete, "Complete the word", "Ctrl+Space"),
     (Cmd::NextProblem, "Go to next problem", "F8"),
     (Cmd::Changes, "Git: show the changes in the sidebar", "Alt+G"),
@@ -149,6 +159,11 @@ impl Cmd {
                 | MatchBracket
                 | Back
                 | Forward
+                | Format
+                | Rename
+                | References
+                | Actions
+                | Symbols
         )
     }
 }
@@ -172,7 +187,12 @@ fn key_cmd(k: &KeyEvent) -> Option<Cmd> {
         KeyCode::F(5) if shift => Cmd::RunTarget,
         KeyCode::F(5) => Cmd::Run,
         KeyCode::F(8) => Cmd::NextProblem,
+        KeyCode::F(12) if shift => Cmd::References,
         KeyCode::F(12) => Cmd::Definition,
+        KeyCode::F(4) => Cmd::Actions,
+        KeyCode::F(6) => Cmd::Rename,
+        KeyCode::F(7) => Cmd::Format,
+        KeyCode::F(9) => Cmd::Symbols,
         KeyCode::BackTab => Cmd::Unindent,
         // Ctrl+/ and Ctrl+] arrive as other chars in terminals without the keyboard protocol.
         KeyCode::Char('/' | '_' | '7') if ctrl => Cmd::ToggleComment,
@@ -334,7 +354,7 @@ impl App {
                     self.quit = true;
                 }
             }
-            Cmd::Save => self.request_save(),
+            Cmd::Save => self.save_active(),
             Cmd::Copy | Cmd::Cut => {
                 if let Some(text) = self.doc().buf.selected_text() {
                     self.copy = true;
@@ -422,6 +442,11 @@ impl App {
                     None => self.msg = "No matching bracket.".into(),
                 }
             }
+            Cmd::Format => self.format_file(),
+            Cmd::Rename => self.start_rename(),
+            Cmd::References => self.find_references(),
+            Cmd::Actions => self.show_actions(),
+            Cmd::Symbols => self.show_symbols(),
             Cmd::Back => self.go_back(),
             Cmd::Forward => self.go_forward(),
             Cmd::Definition => self.lsp_request(Req::Definition),
