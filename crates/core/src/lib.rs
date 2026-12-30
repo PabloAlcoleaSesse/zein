@@ -958,6 +958,53 @@ impl Buffer {
         }
     }
 
+    /// Remove the spaces and tabs at the end of each line, and end the text with a line break.
+    /// It is one undo step. It returns false if the text did not change.
+    pub fn tidy(&mut self, trim: bool, final_newline: bool) -> bool {
+        let mut edits: Vec<(usize, String, String)> = vec![];
+        if trim {
+            for i in 0..self.rope.len_lines() {
+                let start = self.rope.line_to_char(i);
+                let line = self.rope.line(i).to_string();
+                let text = line.trim_end_matches(['\n', '\r']);
+                let kept = text.trim_end_matches([' ', '\t']);
+                if kept.len() < text.len() {
+                    edits.push((
+                        start + kept.chars().count(),
+                        text[kept.len()..].to_string(),
+                        String::new(),
+                    ));
+                }
+            }
+        }
+        let end = self.rope.len_chars();
+        if final_newline && end > 0 && self.rope.char(end - 1) != '\n' {
+            // Spaces at the end of the last line are already in `edits` when `trim` is set.
+            edits.push((end, String::new(), "\n".to_string()));
+        }
+        if edits.is_empty() {
+            return false;
+        }
+        // The cursor keeps its place in the text: it moves back by the characters removed before it.
+        let cursor = self.cursor;
+        let moved: usize = edits
+            .iter()
+            .filter(|(at, ..)| *at < cursor)
+            .map(|(at, removed, _)| removed.chars().count().min(cursor - at))
+            .sum();
+        let (cursor_before, anchor_before) = (self.cursor, self.anchor);
+        let text = EditText::Mapped(edits);
+        self.apply_edit(&text, true);
+        self.record(Edit {
+            text,
+            cursor_before,
+            anchor_before,
+            cursor_after: cursor_before - moved,
+        });
+        self.finish_edit(cursor_before - moved, None);
+        true
+    }
+
     /// Replace every match in the text, as one undo step. It returns the number of matches.
     pub fn replace_all(&mut self, query: &str, with: &str) -> usize {
         if query.is_empty() {

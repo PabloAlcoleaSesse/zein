@@ -813,3 +813,36 @@ fn another_edit_or_collapse_removes_the_extra_cursors() {
     b.move_lines_down(); // an edit that is not a multi-cursor edit
     assert!(b.extra_selections().is_empty());
 }
+
+#[test]
+fn tidy_removes_trailing_spaces_and_adds_the_final_newline_as_one_undo_step() {
+    let mut b = Buffer::from_str("a  \n\tb\t \n\n  \nc");
+    b.set_cursor_at(1, 1, false);
+    assert_eq!(b.cursor(), 5);
+    assert!(b.tidy(true, true));
+    assert_eq!(b.text(), "a\n\tb\n\n\nc\n");
+    assert_eq!(b.cursor(), 3, "the cursor stays after the tab");
+    b.undo();
+    assert_eq!(b.text(), "a  \n\tb\t \n\n  \nc");
+    b.redo();
+    assert_eq!(b.text(), "a\n\tb\n\n\nc\n");
+}
+
+#[test]
+fn tidy_does_each_part_alone_and_does_nothing_when_the_text_is_clean() {
+    let mut b = Buffer::from_str("a  \nb");
+    assert!(b.tidy(true, false));
+    assert_eq!(b.text(), "a\nb");
+    assert!(b.tidy(false, true));
+    assert_eq!(b.text(), "a\nb\n");
+    let version = b.version();
+    assert!(!b.tidy(true, true));
+    assert_eq!(b.version(), version);
+    assert!(
+        !Buffer::from_str("").tidy(true, true),
+        "an empty file stays empty"
+    );
+    let mut crlf = Buffer::from_str("a \r\nb");
+    assert!(crlf.tidy(true, false));
+    assert_eq!(crlf.text(), "a\r\nb");
+}
