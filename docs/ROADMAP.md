@@ -26,6 +26,7 @@ Rules for all phases:
 - [x] Git: changes in the sidebar, a full commit view with the diff, staging, commits and a commit graph.
 - [x] Several panes through a multiplexer (Rex, tuios), one universal run-target list, themes for methods and libraries, a Settings dialog, and language servers for about 30 languages.
 - [x] Move the interface to Bubble Tea (Go). Rust sends a snapshot and Go draws it. Add the soft active tab, the sidebar header chip, soft layers, smooth corners and the `frame` option.
+- [x] A Homebrew tap (`PabloAlcoleaSesse/homebrew-zein`) that the release workflow updates, and Linux arm64 archives.
 - [x] Language server commands (format, rename, references, code actions, symbols), a keymap file, Git blame, soft wrap and the `tint_chrome` option.
 
 ## Todo
@@ -36,7 +37,7 @@ Rules for all phases:
 
 ## Ideas for next
 
-- [ ] A Homebrew formula, Linux arm64 builds, and signed and notarized macOS binaries.
+- [ ] Signed and notarized macOS binaries.
 - [ ] Incremental parsing for large files.
 - [ ] Signature help from the language server.
 - [ ] Show the Git blame for the current line.

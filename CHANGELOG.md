@@ -9,6 +9,7 @@ The project follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **Release:** a Linux arm64 archive, and a Homebrew tap that the release workflow updates. Install with `brew install PabloAlcoleaSesse/zein/zein`.
 - **Remote (not usable yet):** the helper `zein-agent` and its protocol for editing files over SSH. The editor does not use them yet. See `docs/SSH.md`.
 
 ## [0.1.0] - 2026-12-30
