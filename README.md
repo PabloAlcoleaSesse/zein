@@ -52,7 +52,15 @@ The pictures come from fake projects. To make the GIFs again, run `docs/media/re
 
 ## Install
 
-Install from GitHub:
+Install with Homebrew (macOS and Linux x86_64):
+
+```sh
+brew install PabloAlcoleaSesse/zein/zein
+```
+
+Homebrew 7 may ask you to trust the tap first. Run `brew trust PabloAlcoleaSesse/zein`.
+
+Or install from GitHub:
 
 ```sh
 cargo install --git https://github.com/PabloAlcoleaSesse/zein zein-tui --locked
