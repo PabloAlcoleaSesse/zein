@@ -2,13 +2,17 @@
 
 **A fast, modeless terminal text editor. Type to insert text. Press `Ctrl+K` to see every command.**
 
-![Zein: the start screen, a project and the file finder](docs/media/hero.gif)
+![Zein in Ghostty: several cursors in a Rust file](docs/media/ghostty-multicursor.png)
+
+[Watch the 95 second demo (MP4)](docs/media/ghostty-demo.mp4). It uses the default `terminal` theme, so Zein takes the colours of the terminal.
 
 Zein has no Normal or Insert modes, so you do not need to learn commands first. It is for people who want the speed of Neovim and the ease of Zed, in the terminal.
 
 Status: first usable version. It is good for daily editing. Read "Known limits" before you rely on it.
 
 ## Gallery
+
+These clips use the `zein-dark` theme.
 
 | | |
 | --- | --- |
@@ -17,15 +21,23 @@ Status: first usable version. It is good for daily editing. Read "Known limits" 
 | ![Soft wrap](docs/media/wrap.gif) **Soft wrap.** Long lines continue on the next rows. | ![Settings](docs/media/settings.gif) **Settings.** Change an option or a theme in the dialog. |
 | ![Project search](docs/media/search.gif) **Project search.** `Ctrl+T` finds text in all files. | |
 
-### In a real terminal (Ghostty)
+## Screenshots in Ghostty
 
-[Watch the 95 second demo (MP4)](docs/media/ghostty-demo.mp4): the start screen, several cursors, soft wrap, Git, search, Settings, and the language server.
+The `terminal` theme uses the colours of your terminal. The pictures show it in Ghostty with the panels kept clear (`tint_chrome = false`).
 
 | | |
 | --- | --- |
 | ![The start screen](docs/media/ghostty-start.png) | ![Several cursors](docs/media/ghostty-multicursor.png) |
 | ![The command palette](docs/media/ghostty-palette.png) | ![Project search](docs/media/ghostty-search.png) |
 | ![Settings](docs/media/ghostty-settings.png) | ![Find references](docs/media/ghostty-references.png) |
+
+## Themes
+
+Press `Ctrl+K` and choose "Switch theme", or set `theme` in the config file. `terminal` (the default) uses your terminal colours. The others use fixed colours.
+
+| `zein-dark` | `zein-light` | `mono` |
+| --- | --- | --- |
+| ![zein-dark](docs/media/theme-zein-dark.png) | ![zein-light](docs/media/theme-zein-light.png) | ![mono](docs/media/theme-mono.png) |
 
 The pictures come from fake projects. To make the GIFs again, run `docs/media/record.sh` (it needs [VHS](https://github.com/charmbracelet/vhs)). `docs/media/live-demo.sh` plays the same kind of session in your own terminal, for a screen recording.
 

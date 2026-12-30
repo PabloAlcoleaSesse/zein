@@ -27,6 +27,7 @@ format_on_save = false # ask the language server to format the file when you sav
 autosave_delay = 0    # seconds without typing before Zein saves a changed file. 0 is off
 line_numbers = true
 highlight_line = true # give the line of the cursor its own background
+tint_chrome = true   # terminal theme: sidebar and bars a little darker than the terminal. false: they keep its background
 soft_wrap = false     # long lines continue on the next screen rows
 show_blame = false    # show who changed the line of the cursor in the status bar
 show_hidden = false   # show names that start with a dot in the sidebar (.git never shows)

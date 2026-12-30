@@ -311,6 +311,8 @@ pub struct Config {
     pub highlight_line: bool,
     /// Long lines continue on the next screen rows.
     pub soft_wrap: bool,
+    /// The `terminal` theme makes the sidebar and the bars a little darker than the terminal.
+    pub tint_chrome: bool,
     /// Show who changed the line of the cursor in the status bar.
     pub show_blame: bool,
     /// Show the files and folders whose name starts with a dot.
@@ -364,6 +366,7 @@ pub const SETTINGS: &[Spec] = &[
     Spec { key: "soft_wrap", label: "Soft wrap", group: "View", kind: Kind::Bool, help: "Long lines continue on the next screen rows. Also in the palette." },
     Spec { key: "show_blame", label: "Git blame in the status bar", group: "View", kind: Kind::Bool, help: "Show who changed the line of the cursor, when, and why." },
     Spec { key: "theme", label: "Theme", group: "View", kind: Kind::Choice(THEMES), help: "Colors set in [colors] of the config file stay for the next start only." },
+    Spec { key: "tint_chrome", label: "Tint the sidebar and the bars", group: "View", kind: Kind::Bool, help: "Terminal theme: make the sidebar and the bars darker than the terminal. Off: they keep the background of the terminal." },
     Spec { key: "icons", label: "Icons", group: "View", kind: Kind::Bool, help: "Nerd Font icons in the sidebar and the top bar." },
     Spec { key: "frame", label: "Frame", group: "View", kind: Kind::Bool, help: "A rounded frame around the sidebar and the editor." },
     Spec { key: "sidebar", label: "Sidebar", group: "View", kind: Kind::Bool, help: "Show the files at the start. Ctrl+B shows or hides it." },
@@ -374,6 +377,27 @@ pub const SETTINGS: &[Spec] = &[
 ];
 
 impl Config {
+    /// Apply the tint of the `terminal` theme. `background` is the background colour of the terminal, if the
+    /// terminal told it. With `tint_chrome` off, the sidebar and the bars keep the colours of the terminal. The
+    /// line of the cursor and the active tab still follow the background.
+    pub fn apply_tint(&mut self, background: Option<(u8, u8, u8)>) {
+        let tinted = self.theme.clone().tinted(background);
+        if self.tint_chrome {
+            self.theme = tinted;
+            return;
+        }
+        let t = &mut self.theme;
+        (t.line, t.tab_active_bg, t.tab_active_fg) = (tinted.line, tinted.tab_active_bg, tinted.tab_active_fg);
+        // A chrome colour that this tint made goes back to the colour of the theme. One that the user set stays.
+        if let (Some(base), Some(bg)) = (Theme::by_name(t.name), background) {
+            let full = base.clone().tinted(Some(bg));
+            macro_rules! back {
+                ($($f:ident),*) => { $(if t.$f == full.$f { t.$f = base.$f; })* };
+            }
+            back!(side_bg, bar_bg, status_bg);
+        }
+    }
+
     pub fn path() -> Option<PathBuf> {
         Some(dir()?.join("zein").join("config.toml"))
     }
@@ -430,6 +454,7 @@ impl Config {
             "line_numbers" => bool(self.line_numbers),
             "highlight_line" => bool(self.highlight_line),
             "soft_wrap" => bool(self.soft_wrap),
+            "tint_chrome" => bool(self.tint_chrome),
             "show_blame" => bool(self.show_blame),
             "theme" => format!("\"{}\"", self.theme.name),
             "icons" => bool(self.icons),
@@ -481,6 +506,7 @@ impl Config {
             line_numbers: true,
             highlight_line: true,
             soft_wrap: false,
+            tint_chrome: true,
             show_blame: false,
             show_hidden: false,
             reload_interval: 2,
@@ -567,6 +593,7 @@ impl Config {
             "line_numbers" => self.line_numbers = parse_bool(value)?,
             "highlight_line" => self.highlight_line = parse_bool(value)?,
             "soft_wrap" => self.soft_wrap = parse_bool(value)?,
+            "tint_chrome" => self.tint_chrome = parse_bool(value)?,
             "show_blame" => self.show_blame = parse_bool(value)?,
             "show_hidden" => self.show_hidden = parse_bool(value)?,
             "scroll_margin" => match value.parse::<usize>() {
@@ -689,6 +716,54 @@ fn parse_color(v: &str) -> Option<Color> {
 
 #[cfg(test)]
 mod tests {
+    const BG: Option<(u8, u8, u8)> = Some((18, 18, 18));
+
+    #[test]
+    fn the_terminal_theme_tints_the_sidebar_and_the_bars_by_default() {
+        let mut cfg = Config::parse("theme = \"terminal\"").0;
+        cfg.apply_tint(BG);
+        assert_ne!(cfg.theme.side_bg, Color::Reset);
+        assert_ne!(cfg.theme.bar_bg, Color::Reset);
+        assert_ne!(cfg.theme.status_bg, Color::Reset);
+    }
+
+    #[test]
+    fn without_the_tint_the_terminal_theme_keeps_the_colours_of_the_terminal() {
+        let mut cfg = Config::parse("theme = \"terminal\"\ntint_chrome = false").0;
+        cfg.apply_tint(BG);
+        let t = &cfg.theme;
+        assert_eq!((t.side_bg, t.bar_bg, t.status_bg), (Color::Reset, Color::Reset, Color::Reset));
+        assert_eq!(t.tab_active_bg, Color::Reset, "the active tab still joins the editor");
+        assert_ne!(t.line, Config::parse("").0.theme.line, "the line of the cursor still follows the background");
+    }
+
+    #[test]
+    fn the_tint_can_be_switched_off_after_it_was_on() {
+        let mut cfg = Config::parse("theme = \"terminal\"").0;
+        cfg.apply_tint(BG);
+        cfg.set("tint_chrome", "false").unwrap();
+        cfg.apply_tint(BG);
+        assert_eq!(cfg.theme.side_bg, Color::Reset);
+        cfg.set("tint_chrome", "true").unwrap();
+        cfg.apply_tint(BG);
+        assert_ne!(cfg.theme.side_bg, Color::Reset);
+    }
+
+    #[test]
+    fn the_fixed_themes_ignore_the_tint() {
+        let mut cfg = Config::parse("theme = \"zein-dark\"\ntint_chrome = false").0;
+        let before = cfg.theme.side_bg;
+        cfg.apply_tint(BG);
+        assert_eq!(cfg.theme.side_bg, before);
+    }
+
+    #[test]
+    fn a_colour_of_the_user_stays_when_the_tint_is_off() {
+        let mut cfg = Config::parse("theme = \"terminal\"\ntint_chrome = false\n[colors]\nside_bg = \"#102030\"").0;
+        cfg.apply_tint(BG);
+        assert_eq!(cfg.theme.side_bg, Color::Rgb(0x10, 0x20, 0x30));
+    }
+
     use super::*;
 
     #[test]

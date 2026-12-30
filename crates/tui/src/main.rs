@@ -1046,7 +1046,7 @@ fn main() -> io::Result<()> {
         let mut app = App::new(std::mem::take(&mut files), cfg);
         app.terminal_bg = std::env::var("ZEIN_BG").ok().and_then(|v| probe::parse_hex(&v));
         app.keyboard_enhanced = enhanced_keyboard();
-        app.cfg.theme = app.cfg.theme.clone().tinted(app.terminal_bg);
+        app.cfg.apply_tint(app.terminal_bg);
         // The first editor of a folder owns its session. A later editor in another pane does not save it.
         let session_lock = remember.then(|| session::lock(&cwd)).flatten();
         let (keymap, key_warnings) = keymap::Keymap::load();

@@ -61,7 +61,7 @@ impl Event {
             "focus" => app.check_on_focus(),
             "background" => if let Some(bg) = probe::parse_hex(&self.text) {
                 app.terminal_bg = Some(bg);
-                app.cfg.theme = app.cfg.theme.clone().tinted(Some(bg));
+                app.cfg.apply_tint(Some(bg));
             },
             "choose" | "select" => app.choose_row(self.index, self.kind == "choose"),
             "tab" if self.index < app.docs.len() => {

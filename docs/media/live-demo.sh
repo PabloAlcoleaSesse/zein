@@ -7,7 +7,8 @@ root=$(cd "$here/../.." && pwd)
 work=${ZEIN_MEDIA_WORK:-/tmp/zein-media}
 mkdir -p "$work"
 "$here/setup-demo.sh" "$work/demo" >/dev/null
-export ZEIN_DEMO="$work/demo" ZEIN_BIN="$root/target/release"
+# The theme of the terminal shows through: it needs no colours of its own.
+export ZEIN_DEMO="$work/demo" ZEIN_BIN="$root/target/release" ZEIN_THEME=terminal ZEIN_TINT=false
 cd "$here"
 . ./env.sh
 exec python3 -I "$here/live-demo.py"

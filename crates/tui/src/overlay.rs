@@ -315,7 +315,7 @@ impl App {
             return;
         }
         match spec.key {
-            "theme" => self.cfg.theme = self.cfg.theme.clone().tinted(self.terminal_bg),
+            "theme" | "tint_chrome" => self.cfg.apply_tint(self.terminal_bg),
             "sidebar" => self.sidebar = self.cfg.sidebar,
             "sidebar_width" => self.side_width = self.cfg.sidebar_width,
             "show_hidden" => {

@@ -11,7 +11,7 @@ CTRL = lambda c: bytes([ord(c) & 0x1F])
 ENTER, ESC, BACK = b"\r", b"\x1b", b"\x7f"
 UP, DOWN, RIGHT, LEFT = b"\x1b[A", b"\x1b[B", b"\x1b[C", b"\x1b[D"
 ALT = lambda c: b"\x1b" + c.encode()
-CONFIG = 'name = "Ada"\ntheme = "zein-dark"\nicons = true\n'  # the same as env.sh
+CONFIG = 'name = "Ada"\ntheme = "%s"\nicons = true\ntint_chrome = %s\n' % (os.environ.get("ZEIN_THEME", "zein-dark"), os.environ.get("ZEIN_TINT", "true"))  # the same as env.sh
 
 
 def typed(text, delay=0.07):
@@ -50,7 +50,7 @@ def scene_tideline():
     s += palette("graph", 2.5) + key(ESC, 1.0)
     s += key(CTRL("t"), 0.6) + typed("height") + key(ENTER, 2.0) + key(DOWN, 0.6) * 2 + pause(1.2)
     s += key(ESC, 0.8)
-    s += palette("settings", 1.5) + key(DOWN, 0.15) * 13 + key(RIGHT, 1.2) * 3 + key(ESC, 1.0)
+    s += palette("settings", 1.5) + key(DOWN, 0.2) * 12 + pause(1.0) + key(UP, 0.2) * 6 + pause(1.0) + key(ESC, 1.0)
     return s
 
 

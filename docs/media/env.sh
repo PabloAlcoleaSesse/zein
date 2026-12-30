@@ -9,7 +9,7 @@ export HOME="$(dirname "$ZEIN_DEMO")" USER=ada LOGNAME=ada
 export XDG_CONFIG_HOME="$ZEIN_DEMO/.config" XDG_STATE_HOME="$ZEIN_DEMO/.state"
 rm -rf "$XDG_STATE_HOME"
 mkdir -p "$XDG_CONFIG_HOME/zein" "$XDG_STATE_HOME"
-printf 'name = "Ada"\ntheme = "zein-dark"\nicons = true\n' > "$XDG_CONFIG_HOME/zein/config.toml"
+printf 'name = "Ada"\ntheme = "%s"\nicons = true\ntint_chrome = %s\n' "${ZEIN_THEME:-zein-dark}" "${ZEIN_TINT:-true}" > "$XDG_CONFIG_HOME/zein/config.toml"
 export PS1='$ ' PATH="$ZEIN_BIN:$PATH"
 cd "$ZEIN_DEMO"
 clear

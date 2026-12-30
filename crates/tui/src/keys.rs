@@ -467,7 +467,8 @@ impl App {
             Cmd::Complete => self.request_completion(zein_lsp::CompletionTrigger::Invoked, true),
             Cmd::NextProblem => self.next_problem(),
             Cmd::Theme => {
-                self.cfg.theme = self.cfg.theme.next().tinted(self.terminal_bg);
+                self.cfg.theme = self.cfg.theme.next();
+                self.cfg.apply_tint(self.terminal_bg);
                 self.msg = format!("Theme: {}. Set theme = \"{}\" in the config file to keep it.", self.cfg.theme.name, self.cfg.theme.name);
             }
             Cmd::PrevTab => self.select_tab((self.active + self.docs.len() - 1) % self.docs.len()),
