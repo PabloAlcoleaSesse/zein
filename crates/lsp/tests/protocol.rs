@@ -109,6 +109,24 @@ fn snippets_fall_back_to_the_label() {
 }
 
 #[test]
+fn completion_reads_filter_sort_and_incomplete_flag() {
+    let obj = json!({
+        "isIncomplete": true,
+        "items": [
+            {"label": "push_str(…)", "filterText": "push_str", "sortText": "0001", "insertText": "push_str"},
+            {"label": "plain", "filterText": ""}
+        ]
+    });
+    assert!(is_incomplete(&obj));
+    assert!(!is_incomplete(&json!([])));
+    let items = parse_completion(&obj);
+    assert_eq!(items[0].filter, "push_str");
+    assert_eq!(items[0].sort, "0001");
+    assert_eq!(items[1].filter, "plain");
+    assert_eq!(items[1].sort, "");
+}
+
+#[test]
 fn hover_text_comes_from_any_content_shape() {
     assert_eq!(
         parse_hover(&json!({"contents": "plain"})).as_deref(),

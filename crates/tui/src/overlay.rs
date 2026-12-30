@@ -1,4 +1,4 @@
-use super::{App, Focus, config::Config, git, width};
+use super::{App, Focus, config::{self, Config, Kind, SETTINGS, Spec}, git, width};
 use super::{keys::COMMANDS, menu::Menu};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use serde_json::{Value, json};
@@ -9,7 +9,7 @@ use zein_lsp::CompletionItem;
 pub(super) struct Picker {
     title: &'static str,
     query: String,
-    items: Vec<(String, String)>, // label, text at the right side
+    pub(super) items: Vec<(String, String)>, // label, text at the right side
     hits: Vec<usize>,             // indexes of `items`, best first
     sel: usize,                   // position in `hits`
     loading: Option<FileLoad>,
@@ -36,7 +36,7 @@ impl Picker {
         self.sel = 0;
     }
 
-    fn selected(&self) -> Option<usize> {
+    pub(super) fn selected(&self) -> Option<usize> {
         self.hits.get(self.sel).copied()
     }
 }
@@ -98,13 +98,65 @@ impl SearchBar {
 }
 
 pub(super) struct Completions {
-    pub(super) items: Vec<CompletionItem>,
+    all: Vec<CompletionItem>,
+    pub(super) hits: Vec<usize>,
     pub(super) sel: usize,
     pub(super) prefix: usize, // chars before the cursor that the choice replaces
+    pub(super) doc: u64,
+    pub(super) line: usize,
+    pub(super) start_col: usize,
+    pub(super) incomplete: bool,
+    pub(super) manual: bool,
 }
 
-enum Setting {
-    Theme, Pairs, Indent, Side, Icons, Frame, File,
+impl Completions {
+    pub(super) fn new(
+        all: Vec<CompletionItem>,
+        prefix: &str,
+        doc: u64,
+        line: usize,
+        start_col: usize,
+        incomplete: bool,
+        manual: bool,
+    ) -> Self {
+        let mut c = Self { all, hits: vec![], sel: 0, prefix: 0, doc, line, start_col, incomplete, manual };
+        c.refilter(prefix);
+        c
+    }
+
+    pub(super) fn refilter(&mut self, prefix: &str) {
+        self.prefix = prefix.chars().count();
+        let mut scored: Vec<(i64, usize)> = self
+            .all
+            .iter()
+            .enumerate()
+            .filter_map(|(i, item)| fuzzy::score(prefix, &item.filter).map(|s| (s, i)))
+            .collect();
+        scored.sort_by(|&(sa, ia), &(sb, ib)| {
+            sb.cmp(&sa).then_with(|| {
+                let (a, b) = (&self.all[ia].sort, &self.all[ib].sort);
+                if !a.is_empty() && !b.is_empty() { a.cmp(b) } else { ia.cmp(&ib) }
+            })
+        });
+        self.hits = scored.into_iter().take(12).map(|(_, i)| i).collect();
+        self.sel = 0;
+    }
+
+    pub(super) fn should_hide(&self, prefix: &str) -> bool {
+        self.hits.is_empty()
+            || (!self.manual
+                && self.hits.len() == 1
+                && !prefix.is_empty()
+                && self.all[self.hits[0]].insert == prefix)
+    }
+
+    pub(super) fn selected(&self) -> Option<&CompletionItem> {
+        self.hits.get(self.sel).map(|&i| &self.all[i])
+    }
+
+    pub(super) fn item(&self, index: usize) -> &CompletionItem {
+        &self.all[index]
+    }
 }
 
 pub(super) enum Overlay {
@@ -119,6 +171,12 @@ pub(super) enum Overlay {
     Info(Vec<String>),
     Complete(Completions),
     Recovery,
+    Source,
+    Targets(Box<super::run_menu::TargetsUi>),
+    /// References, symbols and fixes from a language server.
+    List(Box<super::lsp_edit::ListUi>),
+    /// The new name for a rename.
+    Rename(String),
 }
 
 impl App {
@@ -211,53 +269,70 @@ impl App {
         self.find_jump(from, forward);
     }
 
-    fn settings(&self) -> [(&'static str, &'static str, Setting); 7] {
-        let on = |yes| if yes { "On" } else { "Off" };
-        [
-            ("Theme", self.cfg.theme.name, Setting::Theme),
-            ("Auto pairs", on(self.cfg.auto_pairs), Setting::Pairs),
-            ("Indentation", if self.cfg.use_tabs { "Tabs" } else { "Spaces" }, Setting::Indent),
-            ("Sidebar side", if self.cfg.sidebar_right { "Right" } else { "Left" }, Setting::Side),
-            ("Icons", on(self.cfg.icons), Setting::Icons),
-            ("Frame", on(self.cfg.frame), Setting::Frame),
-            ("Edit config.toml", "Open ›", Setting::File),
-        ]
+    /// The rows of the Settings dialog: the settings of the registry, then a row that opens the config file.
+    fn settings_rows(&self) -> Vec<[String; 2]> {
+        let mut rows: Vec<[String; 2]> = SETTINGS.iter().map(|spec| {
+            [spec.label.to_string(), setting_text(spec, &self.cfg.get(spec.key).unwrap_or_default())]
+        }).collect();
+        rows.push(["Edit config.toml".into(), "Open ›".into()]);
+        rows
     }
 
-    fn settings_key(&mut self, mut selected: usize, code: KeyCode) {
-        let rows = self.settings();
+    pub(super) fn settings_key(&mut self, mut selected: usize, code: KeyCode) {
+        let last = SETTINGS.len();
         match code {
             KeyCode::Up => selected = selected.saturating_sub(1),
-            KeyCode::Down => selected = (selected + 1).min(rows.len() - 1),
-            KeyCode::Enter | KeyCode::Char(' ') => match rows[selected].2 {
-                Setting::Theme => self.cfg.theme = self.cfg.theme.next().tinted(self.terminal_bg),
-                Setting::Pairs => self.cfg.auto_pairs = !self.cfg.auto_pairs,
-                Setting::Indent => self.cfg.use_tabs = !self.cfg.use_tabs,
-                Setting::Side => self.cfg.sidebar_right = !self.cfg.sidebar_right,
-                Setting::Icons => self.cfg.icons = !self.cfg.icons,
-                Setting::Frame => self.cfg.frame = !self.cfg.frame,
-                Setting::File => {
-                    let Some(path) = Config::path() else {
-                        self.msg = "Cannot find the settings folder.".into();
-                        return;
-                    };
-                    if let Some(dir) = path.parent() && let Err(e) = std::fs::create_dir_all(dir) {
-                        self.msg = format!("Cannot open the settings folder. {e}");
-                        return;
-                    }
-                    self.open_file(path);
-                    self.focus = Focus::Editor;
+            KeyCode::Down => selected = (selected + 1).min(last),
+            KeyCode::PageUp => selected = selected.saturating_sub(8),
+            KeyCode::PageDown => selected = (selected + 8).min(last),
+            KeyCode::Home => selected = 0,
+            KeyCode::End => selected = last,
+            KeyCode::Left if selected < last => self.change_setting(&SETTINGS[selected], false),
+            KeyCode::Right | KeyCode::Enter | KeyCode::Char(' ') if selected < last => self.change_setting(&SETTINGS[selected], true),
+            KeyCode::Enter | KeyCode::Char(' ') | KeyCode::Right => {
+                let Some(path) = Config::path() else {
+                    self.msg = "Cannot find the settings folder.".into();
+                    return;
+                };
+                if let Some(dir) = path.parent() && let Err(e) = std::fs::create_dir_all(dir) {
+                    self.msg = format!("Cannot open the settings folder. {e}");
                     return;
                 }
-            },
+                self.open_file(path);
+                self.focus = Focus::Editor;
+                return;
+            }
             _ => {}
         }
         self.overlay = Some(Overlay::Settings(selected));
     }
 
+    /// Step a setting to its next (or previous) value, use it at once and write it to the config file.
+    fn change_setting(&mut self, spec: &Spec, forward: bool) {
+        let value = self.cfg.next_value(spec, forward);
+        if let Err(e) = self.cfg.set(spec.key, &value) {
+            self.msg = e;
+            return;
+        }
+        match spec.key {
+            "theme" | "tint_chrome" => self.cfg.apply_tint(self.terminal_bg),
+            "sidebar" => self.sidebar = self.cfg.sidebar,
+            "sidebar_width" => self.side_width = self.cfg.sidebar_width,
+            "show_hidden" => {
+                let show = self.tree.get(self.sel).map(|n| n.path.clone()).unwrap_or_else(|| self.root.clone());
+                self.reload_tree(&show);
+            }
+            _ => {}
+        }
+        if let Some(path) = &self.config_file && let Err(e) = config::persist_to(path, spec.key, &value) {
+            self.msg = format!("Changed, but it is not saved: {e}");
+        }
+    }
+
     pub(super) fn overlay_key(&mut self, k: KeyEvent) {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         let alt = k.modifiers.contains(KeyModifiers::ALT);
+        let shift = k.modifiers.contains(KeyModifiers::SHIFT);
         if matches!(self.overlay, Some(Overlay::Recovery)) {
             match k.code {
                 KeyCode::Enter => self.choose_recovery(true),
@@ -268,6 +343,12 @@ impl App {
             self.overlay = None;
             return;
         }
+        if matches!(self.overlay, Some(Overlay::Source)) {
+            return self.source_key(k);
+        }
+        if matches!(self.overlay, Some(Overlay::Targets(_))) {
+            return self.targets_key(k);
+        }
         if ctrl && k.code == KeyCode::Char('v') && matches!(self.overlay, Some(Overlay::Find(_))) {
             return self.paste(&self.clip.clone());
         }
@@ -275,6 +356,7 @@ impl App {
             match &self.overlay {
                 Some(Overlay::Find(fb)) => self.last_query = fb.query.clone(),
                 Some(Overlay::Search(sb)) => sb.cancel.store(true, Ordering::Relaxed),
+                Some(Overlay::Complete(_)) => self.cancel_completion(),
                 _ => {}
             }
             self.overlay = None;
@@ -311,6 +393,7 @@ impl App {
                         load.accept = true;
                         self.overlay = Some(Overlay::Files(p));
                     } else if let Some(i) = p.selected() {
+                        self.remember();
                         self.open_file(PathBuf::from(&p.items[i].0));
                     }
                 } else {
@@ -325,6 +408,7 @@ impl App {
                         if let Some(h) = sb.hits.get(sb.sel) {
                             sb.cancel.store(true, Ordering::Relaxed);
                             let (path, line, col, len) = (PathBuf::from(&h.path), h.line, h.col, sb.ran.chars().count());
+                            self.remember();
                             self.open_file(path);
                             let b = &mut self.doc().buf;
                             b.set_cursor_at(line, col, false);
@@ -344,24 +428,39 @@ impl App {
                 }
                 self.overlay = Some(Overlay::Search(sb));
             }
-            Some(Overlay::Info(_)) => {}
+            Some(Overlay::Info(_) | Overlay::Source) => {}
             Some(Overlay::Complete(mut c)) => match k.code {
-                KeyCode::Up => {
+                KeyCode::Up if !ctrl && !alt && !shift => {
                     c.sel = c.sel.saturating_sub(1);
                     self.overlay = Some(Overlay::Complete(c));
                 }
-                KeyCode::Down => {
-                    c.sel = (c.sel + 1).min(c.items.len() - 1);
+                KeyCode::Down if !ctrl && !alt && !shift => {
+                    c.sel = (c.sel + 1).min(c.hits.len().saturating_sub(1));
                     self.overlay = Some(Overlay::Complete(c));
                 }
-                KeyCode::Enter | KeyCode::Tab => {
-                    let b = &mut self.doc().buf;
-                    let at = b.cursor();
-                    b.select(at - c.prefix.min(at), at);
-                    b.paste(&c.items[c.sel].insert);
-                    self.follow_cursor();
+                KeyCode::Enter | KeyCode::Tab if !ctrl && !alt && !shift => {
+                    self.cancel_completion();
+                    if let Some(insert) = c.selected().map(|item| item.insert.clone()) {
+                        let b = &mut self.doc().buf;
+                        let at = b.cursor();
+                        b.select(at - c.prefix.min(at), at);
+                        b.paste(&insert);
+                        self.follow_cursor();
+                    }
                 }
-                _ => self.on_key(k), // any other key closes the list and does its own work
+                KeyCode::Char(ch) if !ctrl && !alt && super::is_ident(ch) => {
+                    self.type_editor_char(ch);
+                    self.update_completion(c);
+                }
+                KeyCode::Backspace if !ctrl && !alt => {
+                    self.doc().buf.backspace();
+                    self.follow_cursor();
+                    self.update_completion(c);
+                }
+                _ => {
+                    self.cancel_completion();
+                    self.on_key(k); // any other key closes the list and does its own work
+                }
             },
             Some(Overlay::Name(mut bar)) => match k.code {
                 KeyCode::Enter => self.create_entry(bar),
@@ -375,9 +474,30 @@ impl App {
                 }
                 _ => self.overlay = Some(Overlay::Name(bar)),
             },
+            Some(Overlay::List(mut l)) => {
+                if k.code == KeyCode::Enter {
+                    self.choose_entry(*l);
+                } else {
+                    edit_picker(&mut l.picker, &k);
+                    self.overlay = Some(Overlay::List(l));
+                }
+            }
+            Some(Overlay::Rename(mut name)) => match k.code {
+                KeyCode::Enter => self.rename_to(name),
+                KeyCode::Backspace => {
+                    name.pop();
+                    self.overlay = Some(Overlay::Rename(name));
+                }
+                KeyCode::Char(c) if !ctrl && !alt => {
+                    name.push(c);
+                    self.overlay = Some(Overlay::Rename(name));
+                }
+                _ => self.overlay = Some(Overlay::Rename(name)),
+            },
             Some(Overlay::Goto(mut n)) => match k.code {
                 KeyCode::Enter => {
                     let line = n.parse::<usize>().unwrap_or(1).max(1) - 1;
+                    self.remember();
                     self.doc().buf.set_cursor_at(line, 0, false);
                     self.follow_cursor();
                 }
@@ -436,12 +556,15 @@ impl App {
                     self.find_step(forward);
                 }
             }
-            Some(Overlay::Recovery) | None => {}
+            Some(Overlay::Recovery | Overlay::Targets(_)) | None => {}
         }
     }
 
     pub(super) fn paste(&mut self, text: &str) {
         self.save_confirm = None;
+        if self.source_paste(text) {
+            return;
+        }
         let line = text.lines().next().unwrap_or("");
         if let Some(start) = &mut self.start && self.overlay.is_none() {
             start.query.push_str(line);
@@ -452,6 +575,15 @@ impl App {
             Some(Overlay::Palette(p) | Overlay::Files(p)) => {
                 p.query.push_str(line);
                 p.refilter();
+                return;
+            }
+            Some(Overlay::List(l)) => {
+                l.picker.query.push_str(line);
+                l.picker.refilter();
+                return;
+            }
+            Some(Overlay::Rename(name)) => {
+                name.push_str(line);
                 return;
             }
             Some(Overlay::Find(fb)) => {
@@ -471,7 +603,17 @@ impl App {
                 bar.text.push_str(line);
                 return;
             }
-            Some(Overlay::Settings(_) | Overlay::Menu(_) | Overlay::Info(_) | Overlay::Complete(_) | Overlay::Recovery) => return,
+            Some(Overlay::Complete(_)) => {
+                self.overlay = None;
+                self.cancel_completion();
+            }
+            Some(Overlay::Settings(_) | Overlay::Menu(_) | Overlay::Info(_) | Overlay::Recovery | Overlay::Source) => return,
+            Some(Overlay::Targets(ui)) => {
+                if let Some(text) = ui.edit.as_mut().and_then(|e| e.input.as_mut()) {
+                    text.push_str(line);
+                }
+                return;
+            }
             Some(Overlay::Goto(_)) => return,
             None => {}
         }
@@ -482,14 +624,16 @@ impl App {
     }
 
     pub(super) fn choose_row(&mut self, row: usize, accept: bool) {
-        let settings_count = self.settings().len();
+        let settings_count = SETTINGS.len() + 1;
         if let Some(overlay) = &mut self.overlay {
             match overlay {
                 Overlay::Settings(selected) if row < settings_count => *selected = row,
                 Overlay::Palette(p) | Overlay::Files(p) if row < p.hits.len() => p.sel = row,
+                Overlay::List(l) if row < l.picker.hits.len() => l.picker.sel = row,
                 Overlay::Menu(m) if row < m.rows.len() => m.sel = row,
                 Overlay::Search(s) if row < s.hits.len() => s.sel = row,
-                Overlay::Complete(c) if row < c.items.len() => c.sel = row,
+                Overlay::Complete(c) if row < c.hits.len() => c.sel = row,
+                Overlay::Targets(ui) => ui.select(row),
                 _ => return,
             }
         } else if let Some(start) = &mut self.start {
@@ -504,10 +648,12 @@ impl App {
         let visible = |s: &str| s.replace('\r', "␍").replace('\n', "↵").replace('\t', "⇥");
         match &self.overlay {
             Some(Overlay::Settings(selected)) => {
-                let shown = height.saturating_sub(7).max(1) as usize;
+                let shown = height.saturating_sub(9).max(1) as usize;
                 let offset = (selected + 1).saturating_sub(shown);
-                let rows: Vec<_> = self.settings().into_iter().skip(offset).take(shown).map(|(label, value, _)| [label, value]).collect();
-                json!({"kind":"settings","title":"Settings","rows":rows,"selected":selected,"offset":offset})
+                let rows: Vec<_> = self.settings_rows().into_iter().skip(offset).take(shown).collect();
+                let (group, help) = SETTINGS.get(*selected).map_or(("Config file", "Open the file to set more: [colors], [language.x], [lsp.x]."), |spec| (spec.group, spec.help));
+                json!({"kind":"settings","title":"Settings","sub":format!("{group}   ←→ Change   Esc Close"),"hint":help,
+                       "rows":rows,"selected":selected,"offset":offset})
             }
             Some(Overlay::Recovery) => {
                 let name = self.recoveries.front().and_then(|entry| entry.path.as_deref())
@@ -517,17 +663,15 @@ impl App {
             Some(Overlay::Menu(m)) => {
                 let shown = height.saturating_sub(4).max(1) as usize;
                 let offset = (m.sel + 1).saturating_sub(shown);
-                let rows: Vec<_> = (offset..m.rows.len().min(offset + shown)).map(|i| [m.rows[i].0.as_str(), m.key(i)]).collect();
+                let rows: Vec<_> = (offset..m.rows.len().min(offset + shown)).map(|i| [m.rows[i].0.clone(), m.command(i).map_or(String::new(), |c| self.key_label(c))]).collect();
                 let (x, y) = m.at.map_or((-1, -1), |(x, y)| (i32::from(x), i32::from(y)));
                 json!({"kind":"menu","rows":rows,"selected":m.sel,"offset":offset,"x":x,"y":y})
             }
-            Some(Overlay::Palette(p) | Overlay::Files(p)) => {
-                let shown = height.saturating_sub(7).clamp(1, 12) as usize;
-                let offset = (p.sel + 1).saturating_sub(shown);
-                let rows: Vec<_> = p.hits.iter().skip(offset).take(shown).map(|&i| &p.items[i]).collect();
-                json!({"kind":"picker","title":p.title,"query":p.query,"rows":rows,"offset":offset,
-                       "selected":p.sel,"count":p.hits.len(),"busy":p.loading.is_some()})
-            }
+            Some(Overlay::Source) => self.source_dialog(width, height),
+            Some(Overlay::Targets(ui)) => ui.dialog(height),
+            Some(Overlay::Palette(p) | Overlay::Files(p)) => picker_json(p, height),
+            Some(Overlay::List(l)) => picker_json(&l.picker, height),
+            Some(Overlay::Rename(name)) => json!({"kind":"prompt","title":"Rename to","query":name,"hint":"Enter Rename   Esc Cancel"}),
             Some(Overlay::Search(s)) => {
                 let shown = height.saturating_sub(7).clamp(1, 18) as usize;
                 let offset = (s.sel + 1).saturating_sub(shown);
@@ -551,9 +695,18 @@ impl App {
             }
             Some(Overlay::Info(lines)) => json!({"kind":"info","title":"Info   Esc closes","lines":lines.iter().take(height as usize).collect::<Vec<_>>()}),
             Some(Overlay::Complete(c)) => {
-                let shown = height.saturating_sub(2).max(1) as usize;
+                let shown = height.saturating_sub(2).clamp(1, 12) as usize;
                 let offset = (c.sel + 1).saturating_sub(shown);
-                let rows: Vec<_> = c.items.iter().skip(offset).take(shown).map(|i| [&i.label, &i.detail]).collect();
+                let rows: Vec<_> = c
+                    .hits
+                    .iter()
+                    .skip(offset)
+                    .take(shown)
+                    .map(|&i| {
+                        let item = c.item(i);
+                        [&item.label, &item.detail]
+                    })
+                    .collect();
                 json!({"kind":"complete","rows":rows,"selected":c.sel,"offset":offset})
             }
             Some(Overlay::Name(nb)) => {
@@ -583,4 +736,23 @@ fn edit_picker(p: &mut Picker, k: &KeyEvent) {
         }
         _ => {}
     }
+}
+
+/// How the Settings dialog shows the value of a setting.
+fn setting_text(spec: &Spec, literal: &str) -> String {
+    match (&spec.kind, literal) {
+        (Kind::Bool, "true") => "On".into(),
+        (Kind::Bool, _) => "Off".into(),
+        (Kind::Number { .. }, "0") if spec.key == "autosave_delay" => "Off".into(),
+        (Kind::Number { .. }, n) => n.to_string(),
+        (Kind::Choice(_), text) => text.trim_matches('"').to_string(),
+    }
+}
+
+fn picker_json(p: &Picker, height: u16) -> Value {
+    let shown = height.saturating_sub(7).clamp(1, 12) as usize;
+    let offset = (p.sel + 1).saturating_sub(shown);
+    let rows: Vec<_> = p.hits.iter().skip(offset).take(shown).map(|&i| &p.items[i]).collect();
+    json!({"kind":"picker","title":p.title,"query":p.query,"rows":rows,"offset":offset,
+           "selected":p.sel,"count":p.hits.len(),"busy":p.loading.is_some()})
 }

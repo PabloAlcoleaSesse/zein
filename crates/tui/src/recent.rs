@@ -32,9 +32,7 @@ pub(super) fn load() -> Vec<PathBuf> {
 
 pub(super) fn save(list: &[PathBuf]) {
     let Some(file) = file() else { return };
-    if let Some(dir) = file.parent() {
-        let _ = std::fs::create_dir_all(dir).and_then(|_| std::fs::write(&file, to_text(list)));
-    }
+    let _ = super::session::write_private(&file, &to_text(list));
 }
 
 #[cfg(test)]

@@ -11,6 +11,9 @@ enum Request {
     Finish(Vec<PathBuf>),
 }
 
+/// How often the editor looks at the active file on disk.
+pub(super) const POLL: Duration = Duration::from_secs(2);
+
 enum Check {
     Unchanged,
     Changed,
@@ -108,6 +111,7 @@ impl App {
         }
         let expected = self.save_confirm.take().filter(|(id, _)| *id == d.id)
             .map_or(d.buf.revision(), |(_, revision)| revision);
+        d.buf.tidy(self.cfg.trim_trailing_whitespace, self.cfg.final_newline);
         d.saving = true;
         self.msg = "Saving...".into();
         self.disk_pending += 1;
@@ -115,7 +119,10 @@ impl App {
     }
 
     pub(super) fn check_on_focus(&mut self) {
+        // Git may have changed in another pane: read the status again and refresh the marks.
+        self.git_stale = true;
         for i in 0..self.docs.len() {
+            self.docs[i].git_stale = true;
             self.check_doc(i);
         }
     }
@@ -130,7 +137,30 @@ impl App {
         }
     }
 
+    /// Time until the next look at the file on disk. Another editor in another pane can change it.
+    pub(super) fn poll_delay(&self) -> Option<Duration> {
+        self.disk.is_some().then(|| self.next_poll.saturating_duration_since(Instant::now()))
+    }
+
+    /// Time until the active file is saved by itself. `None` if the setting is off or nothing waits.
+    pub(super) fn autosave_delay(&self) -> Option<Duration> {
+        let d = &self.docs[self.active];
+        (self.cfg.autosave_delay > 0 && d.buf.is_dirty() && d.buf.path.is_some() && !d.saving && !d.check_failed && self.disk.is_some())
+            .then(|| Duration::from_secs(self.cfg.autosave_delay).saturating_sub(d.git_edit.elapsed()))
+    }
+
     pub(super) fn tick_disk(&mut self) {
+        if self.autosave_delay() == Some(Duration::ZERO) {
+            self.request_save();
+        }
+        if Instant::now() >= self.next_poll {
+            self.next_poll = Instant::now() + Duration::from_secs(self.cfg.reload_interval);
+            // A file with unsaved edits is not polled: the warning would repeat. Saving still checks it.
+            let d = &self.docs[self.active];
+            if !d.buf.is_dirty() && !d.check_failed {
+                self.check_doc(self.active);
+            }
+        }
         if self.checked_doc != Some(self.docs[self.active].id) {
             self.checked_doc = Some(self.docs[self.active].id);
             self.check_doc(self.active);
@@ -241,6 +271,8 @@ impl App {
             Reply::Checked { id, expected, result } => {
                 let Some(d) = self.docs.iter_mut().find(|d| d.id == id) else { return };
                 d.checking = false;
+                let failed = result.is_err();
+                let was_failed = std::mem::replace(&mut d.check_failed, failed);
                 if d.saving || d.buf.revision() != expected {
                     return;
                 }
@@ -258,7 +290,8 @@ impl App {
                         self.msg = format!("Reloaded {}.", d.name());
                     }
                     Ok(_) => self.msg = format!("{} changed on disk.", d.name()),
-                    Err(e) => self.msg = format!("Cannot check {}: {e}", d.name()),
+                    Err(e) if !was_failed => self.msg = format!("Cannot check {}: {e}", d.name()),
+                    Err(_) => {}
                 }
             }
             Reply::Found(entries) => self.recoveries.extend(entries),

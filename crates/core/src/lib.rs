@@ -291,6 +291,15 @@ impl Buffer {
     pub fn line_count(&self) -> usize {
         self.rope.len_lines()
     }
+    /// The line of the char `pos`.
+    pub fn line_of(&self, pos: usize) -> usize {
+        self.rope.char_to_line(pos.min(self.rope.len_chars()))
+    }
+    /// The text of the chars `start..end`.
+    pub fn slice_text(&self, start: usize, end: usize) -> String {
+        let len = self.rope.len_chars();
+        self.rope.slice(start.min(len)..end.min(len)).to_string()
+    }
     pub fn line_start(&self, line: usize) -> usize {
         self.rope.line_to_char(line)
     }
@@ -430,7 +439,7 @@ impl Buffer {
     }
 
     /// The word around `pos`, as a char range.
-    fn word_at(&self, pos: usize) -> Option<(usize, usize)> {
+    pub fn word_at(&self, pos: usize) -> Option<(usize, usize)> {
         let word = |c: char| c.is_alphanumeric() || c == '_';
         let (mut start, mut end) = (pos, pos);
         while start > 0 && word(self.rope.char(start - 1)) {
@@ -855,6 +864,14 @@ impl Buffer {
 
     // ----- find and replace -----
 
+    /// Put the cursor at the char `pos` and drop the selection.
+    pub fn goto_char(&mut self, pos: usize) {
+        self.group_open = false;
+        self.anchor = None;
+        self.cursor = pos.min(self.rope.len_chars());
+        self.goal_col = self.line_col().1;
+    }
+
     /// Select `start..end`. The cursor goes to `end`.
     pub fn select(&mut self, start: usize, end: usize) {
         self.group_open = false;
@@ -956,6 +973,184 @@ impl Buffer {
             }
             _ => false,
         }
+    }
+
+    /// Remove the spaces and tabs at the end of each line, and end the text with a line break.
+    /// It is one undo step. It returns false if the text did not change.
+    pub fn tidy(&mut self, trim: bool, final_newline: bool) -> bool {
+        let mut edits: Vec<(usize, String, String)> = vec![];
+        if trim {
+            for i in 0..self.rope.len_lines() {
+                let start = self.rope.line_to_char(i);
+                let line = self.rope.line(i).to_string();
+                let text = line.trim_end_matches(['\n', '\r']);
+                let kept = text.trim_end_matches([' ', '\t']);
+                if kept.len() < text.len() {
+                    edits.push((
+                        start + kept.chars().count(),
+                        text[kept.len()..].to_string(),
+                        String::new(),
+                    ));
+                }
+            }
+        }
+        let end = self.rope.len_chars();
+        if final_newline && end > 0 && self.rope.char(end - 1) != '\n' {
+            // Spaces at the end of the last line are already in `edits` when `trim` is set.
+            edits.push((end, String::new(), "\n".to_string()));
+        }
+        if edits.is_empty() {
+            return false;
+        }
+        self.record_mapped(edits);
+        true
+    }
+
+    /// Apply edits `(position, removed text, inserted text)`, all in the coordinates of the current text and
+    /// sorted by position, as one undo step. The cursor and the anchor stay in their text.
+    fn record_mapped(&mut self, edits: Vec<(usize, String, String)>) {
+        let map = |p: usize| -> usize {
+            let mut p2 = p as isize;
+            for (at, removed, inserted) in &edits {
+                if *at < p || (*at == p && removed.is_empty()) {
+                    p2 += inserted.chars().count() as isize;
+                    p2 -= removed.chars().count().min(p - at) as isize;
+                }
+            }
+            p2 as usize
+        };
+        let (cursor_before, anchor_before) = (self.cursor, self.anchor);
+        let (cursor, anchor) = (map(self.cursor), self.anchor.map(map));
+        let text = EditText::Mapped(edits);
+        self.apply_edit(&text, true);
+        self.record(Edit {
+            text,
+            cursor_before,
+            anchor_before,
+            cursor_after: cursor,
+        });
+        self.finish_edit(cursor, anchor);
+    }
+
+    /// Apply edits `(start, end, new text)` in char positions of the current text, as one undo step. The edits
+    /// can come in any order. One that overlaps an earlier one, one outside the text and one that changes nothing
+    /// are skipped. It returns the number of edits that it made.
+    pub fn edit_ranges(&mut self, mut edits: Vec<(usize, usize, String)>) -> usize {
+        edits.sort_by_key(|e| (e.0, e.1));
+        let len = self.rope.len_chars();
+        let mut done: Vec<(usize, String, String)> = vec![];
+        let mut until = 0;
+        for (start, end, text) in edits {
+            if start > end || end > len || start < until {
+                continue;
+            }
+            let removed = self.rope.slice(start..end).to_string();
+            if removed != text {
+                done.push((start, removed, text));
+                until = end;
+            }
+        }
+        let n = done.len();
+        if n > 0 {
+            self.record_mapped(done);
+        }
+        n
+    }
+
+    /// Comment the touched lines with `open` (and `close` after the text, for languages that need it), or
+    /// remove the comment if every line that has text is already a comment. It is one undo step.
+    pub fn toggle_comment(&mut self, open: &str, close: &str) {
+        let (l0, l1) = self.touched_lines();
+        let lines: Vec<(usize, String)> = (l0..=l1)
+            .map(|l| (self.line_start(l), self.line_text(l)))
+            .collect();
+        let used: Vec<&(usize, String)> =
+            lines.iter().filter(|(_, t)| !t.trim().is_empty()).collect();
+        if used.is_empty() {
+            return;
+        }
+        let commented = |t: &str| {
+            let t = t.trim();
+            t.starts_with(open)
+                && t.ends_with(close)
+                && t.chars().count() >= open.chars().count() + close.chars().count()
+        };
+        let indent = |t: &str| t.chars().take_while(|c| c.is_whitespace()).count();
+        let mut edits = vec![];
+        if used.iter().all(|(_, t)| commented(t)) {
+            for (start, text) in &used {
+                let at = start + indent(text);
+                let rest = &text[text
+                    .char_indices()
+                    .nth(indent(text))
+                    .map_or(text.len(), |(i, _)| i)..];
+                let mut cut = open.chars().count();
+                if rest[open.len()..].starts_with(' ') {
+                    cut += 1;
+                }
+                edits.push((
+                    at,
+                    rest.chars().take(cut).collect::<String>(),
+                    String::new(),
+                ));
+                if !close.is_empty() {
+                    let trimmed = text.trim_end();
+                    let body = &trimmed[..trimmed.len() - close.len()];
+                    let spaces = body.len() - body.trim_end_matches(' ').len();
+                    let from = body.chars().count() - spaces.min(1);
+                    // A single space before the closing mark goes with it.
+                    edits.push((
+                        start + from,
+                        trimmed.chars().skip(from).collect(),
+                        String::new(),
+                    ));
+                }
+            }
+        } else {
+            let column = used.iter().map(|(_, t)| indent(t)).min().unwrap_or(0);
+            for (start, text) in &used {
+                edits.push((start + column, String::new(), format!("{open} ")));
+                if !close.is_empty() {
+                    edits.push((
+                        start + text.trim_end().chars().count(),
+                        String::new(),
+                        format!(" {close}"),
+                    ));
+                }
+            }
+        }
+        self.record_mapped(edits);
+    }
+
+    /// The bracket at the cursor, or just before it, and the bracket that closes or opens it.
+    /// Brackets in strings and comments count too. It looks at most 50,000 chars far.
+    pub fn bracket_pair(&self) -> Option<(usize, usize)> {
+        const PAIRS: [(char, char); 3] = [('(', ')'), ('[', ']'), ('{', '}')];
+        let at = |i: usize| (i < self.rope.len_chars()).then(|| self.rope.char(i));
+        let (from, c) = [Some(self.cursor), self.cursor.checked_sub(1)]
+            .into_iter()
+            .flatten()
+            .find_map(|i| {
+                at(i)
+                    .filter(|c| PAIRS.iter().any(|&(o, k)| *c == o || *c == k))
+                    .map(|c| (i, c))
+            })?;
+        let &(open, close) = PAIRS.iter().find(|&&(o, k)| c == o || c == k)?;
+        let forward = c == open;
+        let (mut depth, mut i) = (0usize, from);
+        for _ in 0..50_000 {
+            let ch = at(i)?;
+            if ch == open {
+                if forward { depth += 1 } else { depth -= 1 }
+            } else if ch == close {
+                if forward { depth -= 1 } else { depth += 1 }
+            }
+            if depth == 0 {
+                return Some((from, i));
+            }
+            i = if forward { i + 1 } else { i.checked_sub(1)? };
+        }
+        None
     }
 
     /// Replace every match in the text, as one undo step. It returns the number of matches.

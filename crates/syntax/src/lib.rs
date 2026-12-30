@@ -17,10 +17,40 @@ pub enum Lang {
     Go,
     C,
     Markdown,
+    Css,
+    /// Also used for Vue and Svelte files.
+    Html,
+    Yaml,
+    Cpp,
+    Java,
+    Ruby,
+    Lua,
+    /// HTML with a TypeScript block, `{expressions}`, `<script>` and `<style>`.
+    Astro,
 }
 
 impl Lang {
     /// The name that a language server and the config file use.
+    /// How a comment starts, and how it ends (empty for a comment that ends with the line).
+    /// JSON has no comments.
+    pub fn comment(self) -> Option<(&'static str, &'static str)> {
+        Some(match self {
+            Lang::Rust
+            | Lang::JavaScript
+            | Lang::TypeScript
+            | Lang::Tsx
+            | Lang::Go
+            | Lang::C
+            | Lang::Cpp
+            | Lang::Java => ("//", ""),
+            Lang::Python | Lang::Bash | Lang::Toml | Lang::Yaml | Lang::Ruby => ("#", ""),
+            Lang::Lua => ("--", ""),
+            Lang::Css => ("/*", "*/"),
+            Lang::Html | Lang::Astro | Lang::Markdown => ("<!--", "-->"),
+            Lang::Json => return None,
+        })
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Lang::Rust => "rust",
@@ -33,11 +63,27 @@ impl Lang {
             Lang::Go => "go",
             Lang::C => "c",
             Lang::Markdown => "markdown",
+            Lang::Css => "css",
+            Lang::Html => "html",
+            Lang::Yaml => "yaml",
+            Lang::Cpp => "cpp",
+            Lang::Java => "java",
+            Lang::Ruby => "ruby",
+            Lang::Lua => "lua",
+            Lang::Astro => "astro",
         }
     }
 }
 
 pub fn lang_for_path(path: &Path) -> Option<Lang> {
+    // Some files have no extension.
+    match path.file_name()?.to_str()? {
+        "Rakefile" | "Gemfile" | "Podfile" | "Vagrantfile" => return Some(Lang::Ruby),
+        ".bashrc" | ".bash_profile" | ".zshrc" | ".zprofile" | ".profile" => {
+            return Some(Lang::Bash);
+        }
+        _ => {}
+    }
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     Some(match ext.as_str() {
         "rs" => Lang::Rust,
@@ -51,6 +97,14 @@ pub fn lang_for_path(path: &Path) -> Option<Lang> {
         "go" => Lang::Go,
         "c" | "h" => Lang::C,
         "md" | "markdown" => Lang::Markdown,
+        "css" => Lang::Css,
+        "html" | "htm" | "vue" | "svelte" => Lang::Html,
+        "yml" | "yaml" => Lang::Yaml,
+        "cc" | "cpp" | "cxx" | "hh" | "hpp" | "hxx" => Lang::Cpp,
+        "java" => Lang::Java,
+        "rb" | "rake" | "gemspec" => Lang::Ruby,
+        "lua" => Lang::Lua,
+        "astro" => Lang::Astro,
         _ => return None,
     })
 }
@@ -62,7 +116,11 @@ pub enum Class {
     Escape,
     Comment,
     Function,
+    /// A method: a call on a value, or a function inside a class or an `impl`.
+    Method,
     Type,
+    /// A library, a package or a namespace.
+    Module,
     Number,
     Constant,
     Operator,
@@ -87,7 +145,8 @@ const NAMES: &[(&str, Class)] = &[
     ("string.escape", Class::Escape),
     ("function.builtin", Class::Function),
     ("function.macro", Class::Function),
-    ("function.method", Class::Function),
+    ("function.method", Class::Method),
+    ("method", Class::Method),
     ("function", Class::Function),
     ("keyword", Class::Keyword),
     ("label", Class::Attribute),
@@ -98,7 +157,8 @@ const NAMES: &[(&str, Class)] = &[
     ("text.reference", Class::Link),
     ("markup.raw", Class::String),
     ("text.literal", Class::String),
-    ("module", Class::Type),
+    ("module", Class::Module),
+    ("namespace", Class::Module),
     ("number", Class::Number),
     ("operator", Class::Operator),
     ("property", Class::Property),
@@ -115,6 +175,59 @@ const NAMES: &[(&str, Class)] = &[
     ("variable.parameter", Class::Variable),
     ("variable", Class::Variable),
 ];
+
+/// Patterns that we add after the query of the grammar. The grammars leave out the methods
+/// and the library names, or they colour them as properties. A later pattern wins.
+fn extra(lang: Lang) -> &'static str {
+    match lang {
+        Lang::Rust => {
+            r#"
+((scoped_identifier path: (identifier) @module) (#match? @module "^[a-z_]"))
+((scoped_identifier path: (scoped_identifier name: (identifier) @module)) (#match? @module "^[a-z_]"))
+((scoped_use_list path: (identifier) @module) (#match? @module "^[a-z_]"))
+((scoped_use_list path: (scoped_identifier name: (identifier) @module)) (#match? @module "^[a-z_]"))
+(call_expression function: (field_expression field: (field_identifier) @method))
+(impl_item body: (declaration_list (function_item name: (identifier) @method)))
+"#
+        }
+        Lang::Python => {
+            r#"
+(import_statement name: (dotted_name (identifier) @module))
+(import_statement name: (aliased_import name: (dotted_name (identifier) @module)))
+(import_from_statement module_name: (dotted_name (identifier) @module))
+(call function: (attribute attribute: (identifier) @method))
+(class_definition body: (block (function_definition name: (identifier) @method)))
+"#
+        }
+        Lang::Go => {
+            r#"
+(package_clause (package_identifier) @module)
+(call_expression function: (selector_expression field: (field_identifier) @method))
+(method_declaration name: (field_identifier) @method)
+"#
+        }
+        Lang::JavaScript | Lang::TypeScript | Lang::Tsx => {
+            r#"
+(call_expression function: (member_expression property: (property_identifier) @method))
+(method_definition name: (property_identifier) @method)
+"#
+        }
+        _ => "",
+    }
+}
+
+/// The code inside an Astro file: the TypeScript block, the expressions, `<script>` and `<style>`.
+const ASTRO_INJECTIONS: &str = include_str!("astro_injections.scm");
+
+/// The language that an injection names.
+fn injected(name: &str) -> Option<Lang> {
+    match name {
+        "typescript" => Some(Lang::TypeScript),
+        "javascript" => Some(Lang::JavaScript),
+        "css" => Some(Lang::Css),
+        _ => None,
+    }
+}
 
 fn build(lang: Lang) -> Option<HighlightConfiguration> {
     let (language, query): (Language, String) = match lang {
@@ -170,8 +283,51 @@ fn build(lang: Lang) -> Option<HighlightConfiguration> {
             tree_sitter_md::LANGUAGE.into(),
             tree_sitter_md::HIGHLIGHT_QUERY_BLOCK.into(),
         ),
+        Lang::Css => (
+            tree_sitter_css::LANGUAGE.into(),
+            tree_sitter_css::HIGHLIGHTS_QUERY.into(),
+        ),
+        Lang::Html => (
+            tree_sitter_html::LANGUAGE.into(),
+            tree_sitter_html::HIGHLIGHTS_QUERY.into(),
+        ),
+        Lang::Yaml => (
+            tree_sitter_yaml::LANGUAGE.into(),
+            tree_sitter_yaml::HIGHLIGHTS_QUERY.into(),
+        ),
+        Lang::Cpp => (
+            tree_sitter_cpp::LANGUAGE.into(),
+            format!(
+                "{}\n{}",
+                tree_sitter_c::HIGHLIGHT_QUERY,
+                tree_sitter_cpp::HIGHLIGHT_QUERY
+            ),
+        ),
+        Lang::Java => (
+            tree_sitter_java::LANGUAGE.into(),
+            tree_sitter_java::HIGHLIGHTS_QUERY.into(),
+        ),
+        Lang::Ruby => (
+            tree_sitter_ruby::LANGUAGE.into(),
+            tree_sitter_ruby::HIGHLIGHTS_QUERY.into(),
+        ),
+        Lang::Lua => (
+            tree_sitter_lua::LANGUAGE.into(),
+            tree_sitter_lua::HIGHLIGHTS_QUERY.into(),
+        ),
+        Lang::Astro => (
+            tree_sitter_astro_next::LANGUAGE.into(),
+            include_str!("astro_highlights.scm").into(),
+        ),
     };
-    let mut config = HighlightConfiguration::new(language, lang.name(), &query, "", "").ok()?;
+    let query = format!("{query}\n{}", extra(lang));
+    let injections = match lang {
+        Lang::Astro => ASTRO_INJECTIONS,
+        Lang::Html => tree_sitter_html::INJECTIONS_QUERY,
+        _ => "",
+    };
+    let mut config =
+        HighlightConfiguration::new(language, lang.name(), &query, injections, "").ok()?;
     config.configure(&NAMES.iter().map(|n| n.0).collect::<Vec<_>>());
     Some(config)
 }
@@ -189,10 +345,24 @@ pub fn highlight(lang: Lang, text: &str) -> Vec<Vec<(usize, usize, Class)>> {
     starts.extend(text.match_indices('\n').map(|(i, _)| i + 1));
     let mut out = vec![Vec::new(); starts.len()];
     CACHE.with_borrow_mut(|(hl, configs)| {
-        let Some(config) = configs.entry(lang).or_insert_with(|| build(lang)).as_ref() else {
+        let needed: &[Lang] = if matches!(lang, Lang::Astro | Lang::Html) {
+            &[lang, Lang::TypeScript, Lang::JavaScript, Lang::Css]
+        } else {
+            &[lang]
+        };
+        for &l in needed {
+            configs.entry(l).or_insert_with(|| build(l));
+        }
+        let Some(Some(config)) = configs.get(&lang) else {
             return;
         };
-        let Ok(events) = hl.highlight(config, text.as_bytes(), None, None, |_| None) else {
+        let configs = &*configs;
+        let inject = |name: &str| {
+            injected(name)
+                .and_then(|l| configs.get(&l))
+                .and_then(Option::as_ref)
+        };
+        let Ok(events) = hl.highlight(config, text.as_bytes(), None, None, inject) else {
             return;
         };
         let ascii = text.is_ascii();

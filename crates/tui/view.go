@@ -77,12 +77,28 @@ type menu struct {
 
 type dialog struct {
 	Kind, Title, Query, With, Hint string
+	Sub                            string
 	Lines                          []string
 	Rows                           [][2]string
 	Selected, Offset, Count, Field int
 	X, Y                           int
 	Replace, Bad, Busy             bool
+	List                           []srcRow
+	Diff                           []string
+	DiffTitle                      string
+	Graph                          []graphRow
+	ShowGraph                      bool
+	RowsCount                      int
 }
+
+// A row of the list in the commit view: a group name, or a changed file.
+type srcRow struct {
+	Kind, Status, Text string
+	Staged, Selected   bool
+	Index              int
+}
+
+type graphRow struct{ Graph, Hash, Refs, Subject, Author, When string }
 
 type fileRow struct {
 	Text       string
@@ -93,7 +109,8 @@ type fileRow struct {
 
 type snapshot struct {
 	Theme                                            theme
-	Project, Target, Path, Branch, Note, Lang, Lsp   string
+	Project, SideTitle, Target, Path, Branch, Note   string
+	Lang, Lsp                                        string
 	Icons, SidebarFocus, Blank, Dirty, Saving, Frame bool
 	Markdown                                         bool
 	Active, Line, Col, Errors, Warnings, Pad         int
@@ -111,6 +128,9 @@ type snapshot struct {
 		Program string
 		Args    []string
 		Pause   bool
+		Embed   bool
+		Env     []string
+		Dir     string
 	}
 }
 
@@ -145,6 +165,9 @@ func (m *model) View() tea.View {
 		}
 		if m.state.Blank {
 			c.welcome()
+		}
+		if m.embed != nil {
+			c.embedded(m.embedArea())
 		}
 		c.status()
 		if m.state.Frame {
@@ -457,10 +480,15 @@ func (c *canvas) chrome() {
 		}
 		c.fill(image.Rect(a.X, y, end, y+1), pathBg)
 		if s.Markdown && end-a.X >= 30 {
-			// The file is in write mode here. Read opens it in the leaf reader.
+			// The active side has the color of the active tab. Click the other side to switch.
 			limit = end - 14
-			c.put(limit+1, y, end, " Write ", c.TabActiveFg, c.TabActiveBg, uv.AttrBold)
-			c.button(limit+8, y, end, " Read ", c.Gutter, pathBg, 0, event{Kind: "read"})
+			if c.model.embed != nil {
+				c.button(limit+1, y, end, " Write ", c.Gutter, pathBg, 0, event{Kind: "write"})
+				c.put(limit+8, y, end, " Read ", c.TabActiveFg, c.TabActiveBg, uv.AttrBold)
+			} else {
+				c.put(limit+1, y, end, " Write ", c.TabActiveFg, c.TabActiveBg, uv.AttrBold)
+				c.button(limit+8, y, end, " Read ", c.Gutter, pathBg, 0, event{Kind: "read"})
+			}
 		}
 		// The path starts where the text starts.
 		indent := 1 + s.Pad
@@ -491,8 +519,13 @@ func (c *canvas) chrome() {
 			c.pillEnds(b.X, row, br, head, c.SideBg)
 		}
 	}
-	name := ansi.Truncate(clean(s.Project), max(0, br-3-x0-len(lead)), "…")
-	c.button(x0, row, br-3, lead+name, c.Accent, head, uv.AttrBold, ctrl("e"))
+	title, switchFg := s.Project, c.Gutter
+	if s.SideTitle != "" {
+		title, switchFg = s.SideTitle, c.Accent
+	}
+	name := ansi.Truncate(clean(title), max(0, br-6-x0-len(lead)), "…")
+	c.button(x0, row, br-6, lead+name, c.Accent, head, uv.AttrBold, ctrl("e"))
+	c.button(br-6, row, br-3, " ± ", switchFg, head, 0, event{Kind: "key", Alt: true, Text: "g"})
 	c.button(br-3, row, plusEnd, " + ", c.Gutter, head, 0, event{Kind: "key", Alt: true, Text: "n"})
 	for i, f := range s.Files {
 		y := b.Y + i
@@ -692,6 +725,10 @@ func (c *canvas) start(m *menu) {
 func (c *canvas) dialog(d *dialog) {
 	cursor := c.cursor
 	c.cursor = nil
+	if d.Kind == "source" {
+		c.source(d)
+		return
+	}
 	if d.Kind == "bar" {
 		a := c.state.Column
 		y := c.height - 2
@@ -747,11 +784,15 @@ func (c *canvas) dialog(d *dialog) {
 	h = min(c.height, h)
 	x := (c.width - w) / 2
 	if d.Kind == "complete" && cursor != nil {
-		x = min(cursor.X, c.width-w)
-		y = cursor.Y + 1
-		if y+h > c.height {
-			y = max(0, cursor.Y-h)
+		below, above := c.height-cursor.Y-1, cursor.Y
+		if h <= below || below >= above {
+			y = cursor.Y + 1
+			h = min(h, max(0, below))
+		} else {
+			h = min(h, above)
+			y = cursor.Y - h
 		}
+		x = max(0, min(cursor.X, c.width-w))
 	}
 	if d.Kind == "menu" {
 		x, y = d.X, d.Y
@@ -816,10 +857,17 @@ func (c *canvas) dialog(d *dialog) {
 		return
 	}
 	if d.Kind == "settings" && h >= 6 {
-		c.put(x+3, row, end-1, "This session", c.Gutter, bg, 0)
+		sub, hint := d.Sub, d.Hint
+		if sub == "" {
+			sub = "This session"
+		}
+		if hint == "" {
+			hint = "↑↓ Move   Enter Change   Esc Close"
+		}
+		c.put(x+3, row, end-1, sub, c.Gutter, bg, 0)
 		c.put(x, row+1, end, "├"+rule+"┤", c.Gutter, bg, 0)
 		row += 3
-		c.put(x+3, y+h-2, end-1, "↑↓ Move   Enter Change   Esc Close", c.Gutter, bg, 0)
+		c.put(x+3, y+h-2, end-1, hint, c.Gutter, bg, 0)
 	}
 	if d.Kind == "picker" {
 		c.put(x+2, row, end-1, "›", c.Accent, bg, uv.AttrBold)
@@ -868,4 +916,125 @@ func (c *canvas) dialog(d *dialog) {
 		c.zones = append(c.zones, zone{image.Rect(x+1, row, end-1, row+1), event{Kind: "choose", Index: at}})
 		row++
 	}
+}
+
+// source draws the commit view over the whole window: the changed files, the diff or the graph, and the message box.
+func (c *canvas) source(d *dialog) {
+	w, h := c.width, c.height
+	c.popup = c.Bounds()
+	c.fill(c.Bounds(), c.Bg)
+	c.fill(image.Rect(0, 0, w, 1), c.BarBg)
+	x := c.put(0, 0, w, " "+clean(d.Title)+"   ", c.Accent, c.BarBg, uv.AttrBold)
+	for i, name := range []string{" Changes ", " Graph "} {
+		fg, bg, attrs := c.Gutter, c.BarBg, uint8(0)
+		if (i == 1) == d.ShowGraph {
+			fg, bg, attrs = c.TabActiveFg, c.pillBg(), uv.AttrBold
+		}
+		x = c.button(x, 0, w, name, fg, bg, attrs, event{Kind: "source", Text: "view", Index: i}) + 1
+	}
+	c.put(max(x, w-12), 0, w, " Esc closes ", c.Gutter, c.BarBg, 0)
+
+	rows := max(1, d.RowsCount)
+	lw := min(max(w*2/5, 28), max(10, w-20))
+	if d.ShowGraph {
+		lw = 0
+	} else {
+		for y := 1; y <= rows; y++ {
+			c.put(lw, y, lw+1, "│", c.Gutter, c.Bg, 0)
+		}
+	}
+	for i, r := range d.List {
+		y := 1 + i
+		if d.ShowGraph || y > rows {
+			break
+		}
+		if r.Kind == "head" {
+			c.put(1, y, lw, r.Text, c.Accent, c.Bg, uv.AttrBold)
+			continue
+		}
+		bg, attrs := c.Bg, uint8(0)
+		if r.Selected {
+			bg, attrs = c.Selection, uv.AttrBold
+			c.fill(image.Rect(0, y, lw, y+1), bg)
+		}
+		c.zones = append(c.zones, zone{image.Rect(0, y, 5, y+1), event{Kind: "source", Text: "toggle", Index: r.Index}})
+		c.zones = append(c.zones, zone{image.Rect(0, y, lw, y+1), event{Kind: "source", Text: "row", Index: r.Index}})
+		mark, fg := "○", c.Gutter
+		if r.Staged {
+			mark, fg = "●", c.GitAdded
+		}
+		c.put(1, y, lw, mark, fg, bg, 0)
+		switch r.Status {
+		case "A", "U":
+			fg = c.GitAdded
+		case "D":
+			fg = c.Error
+		default:
+			fg = c.Warning
+		}
+		c.put(3, y, lw, r.Status, fg, bg, uv.AttrBold)
+		c.put(5, y, lw, clean(r.Text), c.Fg, bg, attrs)
+	}
+	if len(d.List) == 0 && !d.ShowGraph {
+		c.put(1, 1, lw, "No changes", c.Gutter, c.Bg, 0)
+	}
+
+	if d.ShowGraph {
+		for i, g := range d.Graph {
+			y := 1 + i
+			if y > rows {
+				break
+			}
+			x := c.put(1, y, w, g.Graph, c.Warning, c.Bg, 0)
+			if g.Hash == "" {
+				continue
+			}
+			x = c.put(x, y, w, g.Hash+" ", c.Accent, c.Bg, 0)
+			if g.Refs != "" {
+				x = c.put(x, y, w, "("+clean(g.Refs)+") ", c.Warning, c.Bg, uv.AttrBold)
+			}
+			right := clean(g.Author + " · " + g.When)
+			c.put(max(x, w-1-ansi.StringWidth(right)), y, w, right, c.Gutter, c.Bg, 0)
+			c.put(x, y, w-2-ansi.StringWidth(right), clean(g.Subject), c.Fg, c.Bg, 0)
+		}
+		if len(d.Graph) == 0 {
+			c.put(1, 1, w, "No commits", c.Gutter, c.Bg, 0)
+		}
+	} else {
+		dx := lw + 2
+		c.put(dx, 1, w, clean(d.DiffTitle), c.Accent, c.Bg, uv.AttrBold)
+		for i, line := range d.Diff {
+			y := 2 + i
+			if y > rows {
+				break
+			}
+			fg := c.Fg
+			switch {
+			case strings.HasPrefix(line, "+++"), strings.HasPrefix(line, "---"), strings.HasPrefix(line, "diff "), strings.HasPrefix(line, "index "):
+				fg = c.Gutter
+			case strings.HasPrefix(line, "+"):
+				fg = c.GitAdded
+			case strings.HasPrefix(line, "-"):
+				fg = c.Error
+			case strings.HasPrefix(line, "@@"):
+				fg = c.Accent
+			}
+			c.put(dx, y, w, strings.ReplaceAll(clean(line), "\t", "    "), fg, c.Bg, 0)
+		}
+	}
+
+	my := h - 3
+	c.fill(image.Rect(0, my, w, my+1), c.BarBg)
+	x = c.put(0, my, w, " Message  ", c.Accent, c.BarBg, uv.AttrBold)
+	button := " Commit "
+	bx := w - ansi.StringWidth(button) - 1
+	c.zones = append(c.zones, zone{image.Rect(x, my, bx-1, my+1), event{Kind: "source", Text: "message"}})
+	c.input(x, my, bx-1, d.Query, c.BarBg, d.Field == 1)
+	c.button(bx, my, w, button, c.TabActiveFg, c.pillBg(), uv.AttrBold, event{Kind: "source", Text: "commit"})
+	fg := c.Gutter
+	if d.Bad {
+		fg = c.Error
+	}
+	c.put(1, h-2, w, clean(d.Hint), fg, c.Bg, 0)
+	c.put(1, h-1, w, "Space stage · a stage all · u unstage all · c message · g graph · PgUp PgDn scroll", c.Gutter, c.Bg, 0)
 }

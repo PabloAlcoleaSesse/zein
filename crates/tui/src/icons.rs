@@ -88,14 +88,11 @@ fn file_target(file: &Path, root: &Path) -> Option<RunTarget> {
     Some(RunTarget::new(program, &[&name]))
 }
 
-/// The names in the `"scripts"` object of a `package.json`.
+/// The names in the `"scripts"` object of a `package.json`. A name that starts with `-` would look like an option.
 fn npm_scripts(text: &str) -> Vec<String> {
-    let Some(at) = text.find("\"scripts\"") else { return vec![] };
-    let Some(open) = text[at..].find('{') else { return vec![] };
-    let body = &text[at + open + 1..];
-    let body = &body[..body.find('}').unwrap_or(body.len())];
-    // The strings alternate: a name, a command, a name...
-    body.split('"').skip(1).step_by(2).enumerate().filter(|(i, _)| i % 2 == 0).map(|(_, s)| s.to_string()).collect()
+    let Ok(serde_json::Value::Object(root)) = serde_json::from_str(text) else { return vec![] };
+    let Some(serde_json::Value::Object(scripts)) = root.get("scripts") else { return vec![] };
+    scripts.keys().filter(|name| !name.starts_with('-')).cloned().collect()
 }
 
 /// The targets of `Makefile`: the lines that start with a name and a colon.
@@ -103,7 +100,7 @@ fn make_targets(text: &str) -> Vec<String> {
     text.lines()
         .filter(|l| !l.starts_with(['\t', ' ', '#', '.']))
         .filter_map(|l| l.split_once(':'))
-        .filter(|(name, rest)| !rest.starts_with('=') && !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '_')))
+        .filter(|(name, rest)| !rest.starts_with('=') && !name.starts_with('-') && !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '_')))
         .map(|(name, _)| name.to_string())
         .collect()
 }
@@ -140,6 +137,16 @@ mod tests {
         assert_ne!(file_color("main.rs"), file_color("main.py"));
         assert_eq!(file_color("a.toml"), file_color("b.yml"));
         assert_eq!(file_color("notes"), Color::Reset);
+    }
+
+    #[test]
+    fn script_and_target_names_are_read_safely() {
+        // A brace inside a string must not end the "scripts" object, and a name must not look like an option.
+        let json = r#"{"name": "x", "scripts": {"a": "echo }", "-bad": "y", "b": "z"}, "other": {"c": "d"}}"#;
+        assert_eq!(npm_scripts(json), ["a", "b"]);
+        assert!(npm_scripts("not json").is_empty());
+        assert!(npm_scripts(r#"{"scripts": ["x"]}"#).is_empty());
+        assert_eq!(make_targets("-j: x\nall: y\n--version:\ngood-one:\n"), ["all", "good-one"]);
     }
 
     #[test]

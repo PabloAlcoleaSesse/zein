@@ -82,6 +82,12 @@ fn main() {
                     );
                     want -= 1;
                 }
+                Event::Format { .. }
+                | Event::References { .. }
+                | Event::Rename { .. }
+                | Event::Actions { .. }
+                | Event::Symbols { .. }
+                | Event::Failed { .. } => {}
                 Event::Exited => return println!("server exited"),
             }
         }

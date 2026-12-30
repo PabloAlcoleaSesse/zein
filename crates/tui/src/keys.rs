@@ -1,9 +1,9 @@
-use super::{App, Buffer, Doc, Focus, Pane, Req, icons};
+use super::{App, Buffer, Doc, Focus, Req};
 use super::overlay::{Overlay, Picker, SearchBar};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use std::sync::{Arc, atomic::AtomicBool};
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum Cmd {
     Save,
     NewTab,
@@ -30,6 +30,10 @@ pub(super) enum Cmd {
     DeleteWordLeft,
     ToggleSidebar,
     FocusSidebar,
+    FocusFiles,
+    FocusEditor,
+    Top,
+    Bottom,
     SidebarWider,
     SidebarNarrower,
     Run,
@@ -47,9 +51,21 @@ pub(super) enum Cmd {
     Hover,
     Complete,
     NextProblem,
-    Split,
-    NextPane,
-    ClosePane,
+    Changes,
+    CommitView,
+    Graph,
+    ToggleComment,
+    MatchBracket,
+    Back,
+    Forward,
+    Format,
+    Rename,
+    References,
+    Actions,
+    Symbols,
+    Keymap,
+    Blame,
+    Wrap,
 }
 
 /// Every command with its name and key. The palette shows this list.
@@ -83,19 +99,35 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
     (Cmd::NextTab, "Next tab", "Ctrl+PageDown"),
     (Cmd::ToggleSidebar, "Show or hide the sidebar", "Ctrl+B"),
     (Cmd::FocusSidebar, "Move focus between sidebar and editor", "Ctrl+E"),
+    (Cmd::FocusFiles, "Focus the files in the sidebar", "Ctrl+L or Alt+1"),
+    (Cmd::FocusEditor, "Focus the editor", "Ctrl+U or Alt+2"),
+    (Cmd::Top, "Go to the start of the file", "Ctrl+Home or Alt+Home"),
+    (Cmd::Bottom, "Go to the end of the file", "Ctrl+End or Alt+End"),
     (Cmd::SidebarWider, "Make the sidebar wider", "Alt+."),
     (Cmd::SidebarNarrower, "Make the sidebar narrower", "Alt+,"),
     (Cmd::Run, "Run the file or the project", "F5"),
     (Cmd::RunTarget, "Choose the run target", "Shift+F5"),
     (Cmd::Read, "Read the Markdown file with leaf", "Alt+M"),
     (Cmd::Settings, "Settings", ""),
+    (Cmd::Wrap, "Soft wrap on or off", ""),
+    (Cmd::Keymap, "Edit the keymap file", ""),
     (Cmd::Definition, "Go to definition", "F12"),
     (Cmd::Hover, "Show information about the code", "F2"),
+    (Cmd::ToggleComment, "Comment or uncomment the lines", "Ctrl+/"),
+    (Cmd::MatchBracket, "Go to the matching bracket", "Ctrl+]"),
+    (Cmd::Back, "Go back to the place before the jump", "Ctrl+O"),
+    (Cmd::Forward, "Go forward again", "Ctrl+Shift+O"),
+    (Cmd::Format, "Format the file (language server)", "F7"),
+    (Cmd::Rename, "Rename the symbol (language server)", "F6"),
+    (Cmd::References, "Find references (language server)", "Shift+F12"),
+    (Cmd::Actions, "Show fixes and refactorings (language server)", "F4"),
+    (Cmd::Symbols, "Go to a symbol in the file (language server)", "F9"),
     (Cmd::Complete, "Complete the word", "Ctrl+Space"),
     (Cmd::NextProblem, "Go to next problem", "F8"),
-    (Cmd::Split, "Split the editor", "Ctrl+O"),
-    (Cmd::NextPane, "Move to the next pane", "F6"),
-    (Cmd::ClosePane, "Close the pane", ""),
+    (Cmd::Changes, "Git: show the changes in the sidebar", "Alt+G"),
+    (Cmd::CommitView, "Git: open the commit view", "Alt+Shift+G"),
+    (Cmd::Graph, "Git: show the commit graph", ""),
+    (Cmd::Blame, "Git: blame, show who changed this line", ""),
     (Cmd::Theme, "Switch theme", ""),
     (Cmd::Tutorial, "Open the tutorial", ""),
     (Cmd::Quit, "Quit", "Ctrl+Q"),
@@ -116,6 +148,8 @@ impl Cmd {
                 | Replace
                 | Regex
                 | GotoLine
+                | Top
+                | Bottom
                 | Duplicate
                 | SelectNext
                 | MoveUp
@@ -127,6 +161,15 @@ impl Cmd {
                 | Hover
                 | Complete
                 | NextProblem
+                | ToggleComment
+                | MatchBracket
+                | Back
+                | Forward
+                | Format
+                | Rename
+                | References
+                | Actions
+                | Symbols
         )
     }
 }
@@ -150,9 +193,23 @@ fn key_cmd(k: &KeyEvent) -> Option<Cmd> {
         KeyCode::F(5) if shift => Cmd::RunTarget,
         KeyCode::F(5) => Cmd::Run,
         KeyCode::F(8) => Cmd::NextProblem,
-        KeyCode::F(6) => Cmd::NextPane,
+        KeyCode::F(12) if shift => Cmd::References,
         KeyCode::F(12) => Cmd::Definition,
+        KeyCode::F(4) => Cmd::Actions,
+        KeyCode::F(6) => Cmd::Rename,
+        KeyCode::F(7) => Cmd::Format,
+        KeyCode::F(9) => Cmd::Symbols,
         KeyCode::BackTab => Cmd::Unindent,
+        // Ctrl+/ and Ctrl+] arrive as other chars in terminals without the keyboard protocol.
+        KeyCode::Char('/' | '_' | '7') if ctrl => Cmd::ToggleComment,
+        KeyCode::Char(']' | '5') if ctrl => Cmd::MatchBracket,
+        KeyCode::Char('o' | 'O') if ctrl && shift => Cmd::Forward,
+        KeyCode::Char('o') if ctrl => Cmd::Back,
+        KeyCode::Char('1') if alt && !ctrl => Cmd::FocusFiles,
+        KeyCode::Char('2') if alt && !ctrl => Cmd::FocusEditor,
+        KeyCode::Home if ctrl || alt => Cmd::Top,
+        KeyCode::End if ctrl || alt => Cmd::Bottom,
+        KeyCode::Char(c @ ('g' | 'G')) if alt && !ctrl => if c == 'G' || shift { Cmd::CommitView } else { Cmd::Changes },
         KeyCode::Char('r') if alt && !ctrl => Cmd::Regex,
         KeyCode::Char('m') if alt && !ctrl => Cmd::Read,
         KeyCode::Char('n') if alt && !ctrl => Cmd::NewFile,
@@ -178,13 +235,14 @@ fn key_cmd(k: &KeyEvent) -> Option<Cmd> {
             'n' => Cmd::NewTab,
             'b' => Cmd::ToggleSidebar,
             'e' => Cmd::FocusSidebar,
+            'l' => Cmd::FocusFiles,
+            'u' => Cmd::FocusEditor,
             'f' => Cmd::Find,
             'r' => Cmd::Replace,
             'g' => Cmd::GotoLine,
             'd' => Cmd::SelectNext,
             'p' => Cmd::Files,
             't' => Cmd::Search,
-            'o' => Cmd::Split,
             ' ' => Cmd::Complete,
             'k' => Cmd::Palette,
             _ => return None,
@@ -207,7 +265,7 @@ impl App {
         let shift = k.modifiers.contains(KeyModifiers::SHIFT);
         let armed = std::mem::take(&mut self.confirm);
         self.msg.clear();
-        let command = key_cmd(&k);
+        let command = self.keymap.lookup(&k).unwrap_or_else(|| key_cmd(&k));
         if command != Some(Cmd::Save) {
             self.save_confirm = None;
         }
@@ -229,10 +287,17 @@ impl App {
             return;
         }
 
+        if self.focus == Focus::Sidebar && self.source.side {
+            return self.source_key(k);
+        }
         if self.focus == Focus::Sidebar {
             match k.code {
                 KeyCode::Up => self.sel = self.sel.saturating_sub(1),
                 KeyCode::Down => self.sel = (self.sel + 1).min(self.tree.len().saturating_sub(1)),
+                KeyCode::Home => self.sel = 0,
+                KeyCode::End => self.sel = self.tree.len().saturating_sub(1),
+                KeyCode::PageUp => self.sel = self.sel.saturating_sub(10),
+                KeyCode::PageDown => self.sel = (self.sel + 10).min(self.tree.len().saturating_sub(1)),
                 KeyCode::Enter if !self.tree.is_empty() => self.activate(self.sel),
                 KeyCode::Esc => self.focus = Focus::Editor,
                 _ => {}
@@ -240,12 +305,26 @@ impl App {
             return;
         }
 
+        if let KeyCode::Char(c) = k.code
+            && !ctrl
+            && !alt
+        {
+            self.type_editor_char(c);
+            self.maybe_auto_complete(c);
+            return;
+        }
+        self.cancel_completion();
         let page = self.edit_area.height.max(1) as usize;
-        let (unit, pairs) = (self.cfg.indent_unit(), self.cfg.auto_pairs);
+        let wrap = self.cfg.soft_wrap;
+        if wrap && matches!(k.code, KeyCode::Up | KeyCode::Down | KeyCode::PageUp | KeyCode::PageDown) {
+            let down = matches!(k.code, KeyCode::Down | KeyCode::PageDown);
+            let rows = if matches!(k.code, KeyCode::Up | KeyCode::Down) { 1 } else { page };
+            (0..rows).for_each(|_| self.move_visual(down, shift));
+            return self.follow_cursor();
+        }
+        let unit = self.cfg.indent_unit_for(self.docs[self.active].lang_name());
         let b = &mut self.doc().buf;
         match k.code {
-            KeyCode::Char(c) if !ctrl && !alt && pairs => b.type_char(c),
-            KeyCode::Char(c) if !ctrl && !alt => b.insert_str(c.encode_utf8(&mut [0; 4])),
             KeyCode::Enter => b.insert_newline(&unit),
             KeyCode::Tab if b.selected_text().is_some_and(|t| t.contains('\n')) => b.indent_lines(&unit),
             KeyCode::Tab => b.insert_str(&unit),
@@ -255,12 +334,12 @@ impl App {
             KeyCode::Delete => b.delete_forward(),
             KeyCode::Left => b.left(shift),
             KeyCode::Right => b.right(shift),
-            KeyCode::Up => b.up(shift),
-            KeyCode::Down => b.down(shift),
+            KeyCode::Up if !wrap => b.up(shift),
+            KeyCode::Down if !wrap => b.down(shift),
             KeyCode::Home => b.home(),
             KeyCode::End => b.end(),
-            KeyCode::PageUp => (0..page).for_each(|_| b.up(shift)),
-            KeyCode::PageDown => (0..page).for_each(|_| b.down(shift)),
+            KeyCode::PageUp if !wrap => (0..page).for_each(|_| b.up(shift)),
+            KeyCode::PageDown if !wrap => (0..page).for_each(|_| b.down(shift)),
             _ => return,
         }
         self.follow_cursor();
@@ -270,6 +349,9 @@ impl App {
     pub(super) fn run(&mut self, cmd: Cmd, armed: bool) {
         if cmd != Cmd::Save {
             self.save_confirm = None;
+        }
+        if cmd != Cmd::Complete {
+            self.cancel_completion();
         }
         if cmd.is_editor() {
             self.focus = Focus::Editor;
@@ -285,7 +367,7 @@ impl App {
                     self.quit = true;
                 }
             }
-            Cmd::Save => self.request_save(),
+            Cmd::Save => self.save_active(),
             Cmd::Copy | Cmd::Cut => {
                 if let Some(text) = self.doc().buf.selected_text() {
                     self.copy = true;
@@ -312,11 +394,12 @@ impl App {
             Cmd::MoveUp => self.doc().buf.move_lines_up(),
             Cmd::MoveDown => self.doc().buf.move_lines_down(),
             Cmd::Indent => {
-                let unit = self.cfg.indent_unit();
+                let unit = self.cfg.indent_unit_for(self.docs[self.active].lang_name());
                 self.doc().buf.indent_lines(&unit);
             }
             Cmd::Unindent => {
-                let width = if self.cfg.use_tabs { 1 } else { self.cfg.tab_size };
+                let lang = self.docs[self.active].lang_name();
+                let width = if self.cfg.use_tabs_for(lang) { 1 } else { self.cfg.tab_size_for(lang) };
                 self.doc().buf.unindent_lines(width);
             }
             Cmd::CloseTab => self.close_tab(self.active, armed),
@@ -336,42 +419,56 @@ impl App {
                 self.sidebar = true;
                 self.focus = if self.focus == Focus::Editor { Focus::Sidebar } else { Focus::Editor };
             }
+            Cmd::FocusFiles => {
+                self.source.side = false;
+                self.sidebar = true;
+                self.focus = Focus::Sidebar;
+            }
+            Cmd::FocusEditor => self.focus = Focus::Editor,
+            Cmd::Top => self.doc().buf.set_cursor_at(0, 0, false),
+            Cmd::Bottom => {
+                let last = self.doc().buf.line_count() - 1;
+                self.doc().buf.set_cursor_at(last, usize::MAX, false);
+            }
             Cmd::SidebarWider | Cmd::SidebarNarrower => {
                 self.sidebar = true;
                 let width = if cmd == Cmd::SidebarWider { self.side_width + 4 } else { self.side_width.saturating_sub(4) };
                 self.side_width = super::draw::clamp_sidebar(width, self.body.width);
             }
             Cmd::Tutorial => self.open_tutorial(),
+            Cmd::ToggleComment => {
+                let marks = self.docs[self.active].lang().and_then(|l| l.comment());
+                match marks {
+                    Some((open, close)) => self.doc().buf.toggle_comment(open, close),
+                    None => self.msg = "This file type has no comments.".into(),
+                }
+                self.follow_cursor();
+            }
+            Cmd::MatchBracket => {
+                let b = &mut self.doc().buf;
+                match b.bracket_pair() {
+                    Some((from, to)) => {
+                        // From an opening bracket, land after its partner. From a closing one, land before it.
+                        b.goto_char(if to > from { to + 1 } else { to });
+                        self.follow_cursor();
+                    }
+                    None => self.msg = "No matching bracket.".into(),
+                }
+            }
+            Cmd::Format => self.format_file(),
+            Cmd::Rename => self.start_rename(),
+            Cmd::References => self.find_references(),
+            Cmd::Actions => self.show_actions(),
+            Cmd::Symbols => self.show_symbols(),
+            Cmd::Back => self.go_back(),
+            Cmd::Forward => self.go_forward(),
             Cmd::Definition => self.lsp_request(Req::Definition),
             Cmd::Hover => self.lsp_request(Req::Hover),
-            Cmd::Complete => self.lsp_request(Req::Completion),
+            Cmd::Complete => self.request_completion(zein_lsp::CompletionTrigger::Invoked, true),
             Cmd::NextProblem => self.next_problem(),
-            Cmd::Split => {
-                if self.panes.len() < 4 {
-                    let id = (0..4).find(|id| self.panes.iter().all(|p| p.id != *id)).unwrap();
-                    let d = &mut self.docs[self.active];
-                    d.buf.copy_cursor_to(id);
-                    let pane = Pane { id, doc: self.active, sx: d.sx, sy: d.sy };
-                    self.panes.insert(self.pane + 1, pane);
-                    self.focus_pane(self.pane + 1);
-                } else {
-                    self.msg = "Four panes is the most.".into();
-                }
-            }
-            Cmd::NextPane => self.focus_pane((self.pane + 1) % self.panes.len()),
-            Cmd::ClosePane => {
-                if self.panes.len() > 1 {
-                    let closed = self.panes.remove(self.pane);
-                    for d in &mut self.docs {
-                        d.buf.forget_cursor(closed.id);
-                    }
-                    self.show_pane(self.pane.saturating_sub(1));
-                } else {
-                    self.msg = "There is only one pane.".into();
-                }
-            }
             Cmd::Theme => {
-                self.cfg.theme = self.cfg.theme.next().tinted(self.terminal_bg);
+                self.cfg.theme = self.cfg.theme.next();
+                self.cfg.apply_tint(self.terminal_bg);
                 self.msg = format!("Theme: {}. Set theme = \"{}\" in the config file to keep it.", self.cfg.theme.name, self.cfg.theme.name);
             }
             Cmd::PrevTab => self.select_tab((self.active + self.docs.len() - 1) % self.docs.len()),
@@ -394,23 +491,28 @@ impl App {
             }
             Cmd::Run => {
                 let file = self.docs[self.active].buf.path.clone();
-                let target = self.target.clone().or_else(|| icons::targets(file.as_deref(), &self.root).into_iter().next());
+                let target = self.target.clone().or_else(|| super::targets::all(file.as_deref(), &self.root).into_iter().next());
                 match target {
-                    Some(t) => self.run_request = Some((t.program, t.args, true)),
+                    Some(t) => self.start_target(t),
                     None => self.msg = "Nothing to run here. Press Shift+F5 to see the targets.".into(),
                 }
             }
             Cmd::RunTarget => self.target_menu(),
             Cmd::Read => self.read_markdown(),
             Cmd::Settings => self.overlay = Some(Overlay::Settings(0)),
+            Cmd::Keymap => self.edit_keymap(),
+            Cmd::Wrap => self.toggle_wrap(),
+            Cmd::Blame => self.blame_command(),
             Cmd::NewFile | Cmd::NewFolder => self.ask_new_entry(cmd == Cmd::NewFolder),
             Cmd::GotoLine => self.overlay = Some(Overlay::Goto(String::new())),
             Cmd::Palette => {
-                let mut items: Vec<(String, String)> = COMMANDS.iter().map(|&(_, name, key)| (name.to_string(), key.to_string())).collect();
+                let mut items: Vec<(String, String)> = COMMANDS.iter().map(|&(cmd, name, _)| (name.to_string(), self.key_label(cmd))).collect();
                 items.extend(self.plugins.commands().into_iter().map(|n| (n, "plugin".to_string())));
                 self.overlay = Some(Overlay::Palette(Picker::new("Command palette", items)));
             }
             Cmd::Files => self.open_picker(),
+            Cmd::Changes => self.toggle_changes(),
+            Cmd::CommitView | Cmd::Graph => self.open_commit_view(cmd == Cmd::Graph),
         }
         if cmd.is_editor() {
             self.follow_cursor();
@@ -421,6 +523,7 @@ impl App {
         let (x, y) = (m.column, m.row);
         self.confirm = false;
         self.save_confirm = None;
+        self.cancel_completion();
         match m.kind {
             MouseEventKind::Down(MouseButton::Left) => {
                 let right = self.cfg.sidebar_right;
@@ -430,7 +533,9 @@ impl App {
                 } else if self.sidebar && self.side_area.contains(x, y) {
                     self.focus = Focus::Sidebar;
                     let i = self.side_off + (y - self.side_area.y) as usize;
-                    if i < self.tree.len() {
+                    if self.source.side {
+                        self.source_side_click((y - self.side_area.y) as usize, x);
+                    } else if i < self.tree.len() {
                         self.sel = i;
                         self.activate(i);
                     }
@@ -457,12 +562,61 @@ impl App {
 
     pub(super) fn place_cursor(&mut self, x: u16, y: u16, select: bool) {
         let (a, g) = (self.edit_area, self.gutter);
-        let tab = self.cfg.tab_size;
+        let tab = self.cfg.tab_size_for(self.docs[self.active].lang_name());
+        let (row, column) = (y.saturating_sub(a.y) as usize, x.saturating_sub(a.x + g) as usize);
+        let (line, cell) = if self.cfg.soft_wrap {
+            self.wrapped_click(row, column)
+        } else {
+            let d = &self.docs[self.active];
+            ((d.sy + row).min(d.buf.line_count() - 1), d.sx + column)
+        };
         let d = self.doc();
-        let line = (d.sy + y.saturating_sub(a.y) as usize).min(d.buf.line_count() - 1);
-        let cell = d.sx + x.saturating_sub(a.x + g) as usize;
         let col = super::width::char_at(&d.buf.line_text(line), cell, tab);
         d.buf.set_cursor_at(line, col, select);
         self.follow_cursor();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
+        KeyEvent::new(code, modifiers)
+    }
+
+    #[test]
+    fn jump_keys_map_to_commands() {
+        assert!(key_cmd(&key(KeyCode::Char('1'), KeyModifiers::ALT)) == Some(Cmd::FocusFiles));
+        assert!(key_cmd(&key(KeyCode::Char('2'), KeyModifiers::ALT)) == Some(Cmd::FocusEditor));
+        assert!(key_cmd(&key(KeyCode::Char('l'), KeyModifiers::CONTROL)) == Some(Cmd::FocusFiles));
+        assert!(key_cmd(&key(KeyCode::Char('u'), KeyModifiers::CONTROL)) == Some(Cmd::FocusEditor));
+        assert!(key_cmd(&key(KeyCode::Home, KeyModifiers::CONTROL)) == Some(Cmd::Top));
+        assert!(key_cmd(&key(KeyCode::End, KeyModifiers::CONTROL)) == Some(Cmd::Bottom));
+        assert!(key_cmd(&key(KeyCode::Home, KeyModifiers::ALT)) == Some(Cmd::Top));
+        assert!(key_cmd(&key(KeyCode::End, KeyModifiers::ALT)) == Some(Cmd::Bottom));
+        assert!(key_cmd(&key(KeyCode::Home, KeyModifiers::NONE)).is_none());
+    }
+
+    #[test]
+    fn comment_bracket_and_history_keys() {
+        let ctrl = KeyModifiers::CONTROL;
+        for c in ['/', '_', '7'] {
+            assert!(key_cmd(&key(KeyCode::Char(c), ctrl)) == Some(Cmd::ToggleComment), "{c}");
+        }
+        for c in [']', '5'] {
+            assert!(key_cmd(&key(KeyCode::Char(c), ctrl)) == Some(Cmd::MatchBracket), "{c}");
+        }
+        assert!(key_cmd(&key(KeyCode::Char('o'), ctrl)) == Some(Cmd::Back));
+        assert!(key_cmd(&key(KeyCode::Char('O'), ctrl | KeyModifiers::SHIFT)) == Some(Cmd::Forward));
+        assert!(key_cmd(&key(KeyCode::Char('o'), ctrl | KeyModifiers::SHIFT)) == Some(Cmd::Forward));
+        assert!(key_cmd(&key(KeyCode::Char('/'), KeyModifiers::NONE)).is_none());
+    }
+
+    #[test]
+    fn every_command_with_a_key_is_listed_once() {
+        for cmd in [Cmd::FocusFiles, Cmd::FocusEditor, Cmd::Top, Cmd::Bottom, Cmd::ToggleComment, Cmd::MatchBracket, Cmd::Back, Cmd::Forward] {
+            assert_eq!(COMMANDS.iter().filter(|c| c.0 == cmd).count(), 1);
+        }
     }
 }

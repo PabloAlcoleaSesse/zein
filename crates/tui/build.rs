@@ -1,7 +1,7 @@
 use std::{env, process::Command};
 
 fn main() {
-    for source in ["go.mod", "go.sum", "main.go", "view.go"] {
+    for source in ["go.mod", "go.sum", "main.go", "view.go", "embed.go"] {
         println!("cargo:rerun-if-changed={source}");
     }
     let out = env::var("OUT_DIR").unwrap();

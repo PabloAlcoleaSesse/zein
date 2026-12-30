@@ -153,10 +153,11 @@ impl App {
             let at = |k| (u32::from(space) * u32::from(k) / u32::from(n)) as u16;
             Rect::new(column.x + at(i) + i, top, at(i + 1) - at(i), height)
         }).collect();
+        let side_rows = if self.source.side && rows > 3 { Some(self.source_side(rows)) } else { None };
         let area = self.pane_rects[self.pane];
         let resized = area != self.edit_area;
         self.edit_area = area;
-        self.gutter = (self.docs[self.active].buf.line_count().to_string().len() as u16 + 4).max(6);
+        self.gutter = gutter_width(self.docs[self.active].buf.line_count(), self.cfg.line_numbers);
         if resized { self.follow_cursor(); }
         let d = &self.docs[self.active];
         let panes: Vec<_> = self.panes.iter().enumerate().map(|(i, p)| {
@@ -166,9 +167,9 @@ impl App {
         let icons = self.cfg.icons;
         let tabs: Vec<_> = self.docs.iter().map(|doc| tab_label(if icons { icons::file(&doc.name()) } else { "" }, &doc.name(), doc.buf.is_dirty())).collect();
         let tab_icons: Vec<_> = self.docs.iter().map(|doc| if icons { icons::file_color(&doc.name()) } else { Color::Reset }).collect();
-        let target = self.target.clone().or_else(|| icons::targets(d.buf.path.as_deref(), &self.root).into_iter().next());
-        let target = target.map(|t| ellipsis(&t.label, 24));
-        let files: Vec<_> = self.tree.iter().enumerate().skip(self.side_off).take(rows).map(|(i, n)| {
+        let target = self.target.as_ref().or(self.target_default.as_ref());
+        let target = target.map(|t| ellipsis(&t.name, 24));
+        let files: Vec<_> = if let Some(rows) = side_rows { rows } else { self.tree.iter().enumerate().skip(self.side_off).take(rows).map(|(i, n)| {
             let name = n.path.file_name().unwrap_or_default().to_string_lossy();
             let icon = match (self.cfg.icons, n.dir, n.open) {
                 (true, true, true) => icons::FOLDER_OPEN,
@@ -194,17 +195,24 @@ impl App {
                 (true, false) => icons::file_color(&name),
             };
             json!({"text": ellipsis(&label, (self.side_area.width as usize).saturating_sub(2 * n.depth)), "depth": n.depth, "fg": fg, "iconFg": icon_fg, "selected": i == self.sel})
-        }).collect();
+        }).collect() };
         let (l, c) = d.buf.line_col();
         let problem = d.diags.iter().find(|g| g.line <= l && l <= g.end_line).and_then(|g| g.message.lines().next());
-        let note = if self.msg.is_empty() { problem.unwrap_or("") } else { &self.msg };
-        let lsp = d.lang().and_then(|l| self.servers.get(l.name())).map(|s| s.label());
+        let blame = self.blame_note();
+        let note = if !self.msg.is_empty() { &self.msg } else { problem.or(blame.as_deref()).unwrap_or("") };
+        let spec = d.path().and_then(|p| super::lsp::spec_for(p, &self.cfg.lsp));
+        let lsp = spec.as_ref().and_then(|spec| self.servers.get(&spec.key)).map(|s| s.label());
         let count = |sev| d.diags.iter().filter(|g| g.severity == sev).count();
-        let lang = d.lang().map_or_else(|| if d.name().ends_with(".lua") { "Lua".into() } else { "Plain Text".into() }, |l| format!("{l:?}"));
+        let lang = match (d.lang(), &spec) {
+            (Some(l), _) => format!("{l:?}"),
+            // A language with a server and no colours: show its name.
+            (None, Some(spec)) => spec.id.chars().next().map(|c| c.to_uppercase().chain(spec.id.chars().skip(1)).collect()).unwrap_or_default(),
+            (None, None) => "Plain Text".into(),
+        };
         let blank = self.docs.len() == 1 && d.buf.path.is_none() && !d.buf.is_dirty() && d.buf.len_chars() == 0;
         json!({
             "theme":self.cfg.theme, "overlay":overlay,
-            "project":project_name(&self.root), "target":target, "icons":self.cfg.icons,
+            "project":project_name(&self.root), "sideTitle":if self.source.side && rows > 3 { format!("Changes {}", self.branch) } else { String::new() }, "target":target, "icons":self.cfg.icons,
             "pad":pad, "frame":frame > 0, "markdown":d.buf.path.as_deref().is_some_and(super::read::is_markdown), "tabs":tabs, "tabIcons":tab_icons, "active":self.active, "column":column, "side":self.side_area, "files":files,
             "sidebarFocus":self.focus == Focus::Sidebar, "panes":panes, "blank":blank,
             "path":breadcrumb(d.buf.path.as_deref(), &self.root).join(" › "),
@@ -216,25 +224,43 @@ impl App {
     fn pane_view(&self, pane: usize, di: usize, sx: usize, sy: usize) -> Value {
         let area = self.pane_rects[pane];
         let focused = pane == self.pane;
-        let digits = self.docs[di].buf.line_count().to_string().len();
-        let g = (digits as u16 + 4).max(6);
+        let g = gutter_width(self.docs[di].buf.line_count(), self.cfg.line_numbers);
         let text_w = area.width.saturating_sub(g + 1) as usize; // the last column is the scrollbar
         let theme = &self.cfg.theme;
         let d = &self.docs[di];
         let (cur_line, sel) = d.buf.cursor_view(self.panes[pane].id);
-        let tab = self.cfg.tab_size;
-        let mut cursor_col = None;
+        let tab = self.cfg.tab_size_for(d.lang_name());
+        let pair = if focused && sel.is_none() && d.buf.extra_selections().is_empty() { d.buf.bracket_pair() } else { None };
+        let mut cursor_at = None;
         let mut lines = Vec::with_capacity(area.height as usize);
-        for row in 0..area.height as usize {
-            let ln = sy + row;
-            if ln >= d.buf.line_count() {
-                break;
+        // What each screen row shows: the line, the first cell, the number of cells, and whether it
+        // is the first and the last row of its line. With soft wrap, a line can take many rows.
+        let wrap = self.cfg.soft_wrap;
+        let count = d.buf.line_count();
+        let mut plan: Vec<(usize, usize, usize, bool, bool)> = vec![];
+        if wrap {
+            let (mut ln, mut sub) = (sy.min(count - 1), if focused { d.sub } else { 0 });
+            while plan.len() < area.height as usize && ln < count {
+                let rows = width::wrap_rows(&d.buf.line_text(ln), tab, text_w);
+                let sub_here = sub.min(rows.len() - 1);
+                for (k, r) in rows.iter().enumerate().skip(sub_here).take(area.height as usize - plan.len()) {
+                    plan.push((ln, r.start, r.end - r.start, k == 0, k + 1 == rows.len()));
+                }
+                (ln, sub) = (ln + 1, 0);
             }
+        } else {
+            plan.extend((sy..count).take(area.height as usize).map(|ln| (ln, sx, text_w, true, true)));
+        }
+        for (row, &(ln, sx, text_w, first_row, last_row)) in plan.iter().enumerate() {
             let start = d.buf.line_start(ln);
             let full = d.buf.line_text(ln);
             if focused && ln == cur_line {
-                cursor_col = Some(width::cell_at(&full, d.buf.line_col().1, tab));
+                let c = width::cell_at(&full, d.buf.line_col().1, tab);
+                if c >= sx && (c < sx + text_w || (wrap && last_row && c == sx + text_w)) {
+                    cursor_at = Some((c - sx, row));
+                }
             }
+            let line_len_chars = full.chars().count();
             let mut glyphs = width::visible(&full, sx..sx + text_w, tab);
             let mut styles = vec![Style::default(); glyphs.len()];
             // Indent guides: a faint line in the blank columns of the indent.
@@ -274,9 +300,20 @@ impl App {
                     st.selected = true;
                 }
             }
+            // The two brackets of a pair, when the cursor is at one of them.
+            if let Some((x, y)) = pair {
+                for at in [x, y] {
+                    if at >= start && at < start + line_len_chars {
+                        for st in &mut styles[visible(at - start, at - start + 1)] {
+                            st.bold = true;
+                            st.fg = theme.accent;
+                        }
+                    }
+                }
+            }
             // The other cursors: a selection, or a caret that shows as a reversed cell.
             let mut caret_at_end = false;
-            let line_len = full.chars().count();
+            let line_len = line_len_chars;
             for &(s, e) in d.buf.extra_selections() {
                 if s == e {
                     if s >= start && s <= start + line_len {
@@ -298,7 +335,7 @@ impl App {
                 None if ln == cur_line => theme.accent,
                 None => theme.gutter,
             };
-            let (mark, color) = match d.marks.get(&ln) {
+            let (mark, color) = match d.marks.get(&ln).filter(|_| first_row) {
                 Some(git::Mark::Added) => ("▎", theme.git_added),
                 Some(git::Mark::Modified) => ("▎", theme.git_modified),
                 Some(git::Mark::Deleted) => ("▁", theme.git_deleted),
@@ -317,13 +354,23 @@ impl App {
             if caret_at_end {
                 spans.push(json!({"text":" ","style":{"reverse":true}}));
             }
-            lines.push(json!({"mark":mark,"color":color,"number":format!("{:>w$}  ", ln+1, w=g as usize-3),
-                "fg":num_color,"current":focused && ln==cur_line,"spans":spans}));
+            let number = match (self.cfg.line_numbers, first_row) {
+                (true, true) => format!("{:>w$}  ", ln+1, w=g as usize-3),
+                (true, false) => " ".repeat(g as usize - 1),
+                (false, _) => " ".to_string(),
+            };
+            lines.push(json!({"mark":mark,"color":color,"number":number,
+                "fg":num_color,"current":focused && ln==cur_line && self.cfg.highlight_line,"spans":spans}));
         }
-        let cursor = cursor_col.filter(|&c| self.focus == Focus::Editor && c >= sx && c - sx < text_w)
-            .map(|c| (area.x as usize + g as usize + c - sx, area.y as usize + cur_line - sy));
+        let cursor = cursor_at.filter(|_| self.focus == Focus::Editor)
+            .map(|(c, row)| (area.x as usize + g as usize + c, area.y as usize + row));
         json!({"area":area,"lines":lines,"cursor":cursor,"thumb":thumb(d.buf.line_count(),area.height as usize,sy)})
     }
+}
+
+/// Columns of the gutter: the Git mark, the line number and two spaces. Without numbers it is the mark and a space.
+pub(super) fn gutter_width(lines: usize, numbers: bool) -> u16 {
+    if numbers { (lines.to_string().len() as u16 + 4).max(6) } else { 2 }
 }
 
 #[cfg(test)]
@@ -430,5 +477,27 @@ mod tests {
         assert_eq!(guide_columns("            x", 4), vec![4, 8]);
         assert_eq!(guide_columns("  x", 4), Vec::<usize>::new());
         assert_eq!(guide_columns("\tx", 4), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn the_gutter_is_narrow_without_line_numbers() {
+        assert_eq!((gutter_width(5, true), gutter_width(12345, true), gutter_width(12345, false)), (6, 9, 2));
+    }
+
+    #[test]
+    fn the_brackets_of_a_pair_are_bold_in_the_accent_colour() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.rs");
+        std::fs::write(&file, "f(a, b)\n").unwrap();
+        let mut app = App::new(vec![file], crate::Config::parse("theme = \"zein-dark\"").0);
+        app.docs[app.active].buf.set_cursor_at(0, 1, false);
+        let view = app.view(100, 20);
+        let spans = view["panes"][0]["lines"][0]["spans"].as_array().unwrap().clone();
+        let bold: Vec<&str> = spans.iter().filter(|s| s["style"]["bold"] == true).map(|s| s["text"].as_str().unwrap()).collect();
+        assert_eq!(bold, ["(", ")"]);
+        app.docs[app.active].buf.set_cursor_at(0, 3, false);
+        let view = app.view(100, 20);
+        let spans = view["panes"][0]["lines"][0]["spans"].as_array().unwrap();
+        assert!(spans.iter().all(|s| s["style"]["bold"] != true), "no bracket at the cursor");
     }
 }

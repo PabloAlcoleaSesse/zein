@@ -61,7 +61,7 @@ impl Event {
             "focus" => app.check_on_focus(),
             "background" => if let Some(bg) = probe::parse_hex(&self.text) {
                 app.terminal_bg = Some(bg);
-                app.cfg.theme = app.cfg.theme.clone().tinted(Some(bg));
+                app.cfg.apply_tint(Some(bg));
             },
             "choose" | "select" => app.choose_row(self.index, self.kind == "choose"),
             "tab" if self.index < app.docs.len() => {
@@ -75,6 +75,7 @@ impl Event {
                 app.select_tab(self.index);
                 app.close_tab(self.index, armed);
             }
+            "source" => app.source_click(&self.text, self.index),
             "settings" => app.run(Cmd::Settings, false),
             "read" => app.run(Cmd::Read, false),
             "context" => app.context_menu(self.x, self.y),
@@ -92,6 +93,10 @@ impl Event {
                 if app.start.is_some() || app.overlay.is_some() {
                     let key = if self.delta > 0 { KeyCode::Down } else { KeyCode::Up };
                     app.on_key(KeyEvent::new(key, KeyModifiers::NONE));
+                } else if app.side_area.contains(self.x, self.y) && app.source.side {
+                    for _ in 0..self.delta.unsigned_abs() {
+                        app.source_key(KeyEvent::new(if self.delta > 0 { KeyCode::Down } else { KeyCode::Up }, KeyModifiers::NONE));
+                    }
                 } else if app.side_area.contains(self.x, self.y) {
                     app.focus = Focus::Sidebar;
                     app.sel = app.sel.saturating_add_signed(self.delta).min(app.tree.len().saturating_sub(1));
@@ -118,6 +123,10 @@ pub(super) fn run(app: &mut App) -> io::Result<()> {
     Ok(())
 }
 
+fn parse_event(line: &str) -> Option<Event> {
+    serde_json::from_str(line).ok()
+}
+
 fn serve(app: &mut App, editor: UnixStream) -> io::Result<()> {
     let mut stream = BufReader::new(editor);
     let mut size = (80, 24);
@@ -126,7 +135,8 @@ fn serve(app: &mut App, editor: UnixStream) -> io::Result<()> {
     loop {
         line.clear();
         if stream.read_line(&mut line)? == 0 { break; }
-        let event: Event = serde_json::from_str(&line)?;
+        // A line that is not an event is skipped. The editor must not stop because of it.
+        let Some(event) = parse_event(&line) else { continue };
         if event.kind == "resize" { size = (event.x, event.y); }
         event.apply(app);
         if !first { app.tick(); }
@@ -143,8 +153,10 @@ fn serve(app: &mut App, editor: UnixStream) -> io::Result<()> {
             view["wait"] = (wait.as_millis().max(1) as u64).into();
         }
         if std::mem::take(&mut app.copy) { view["copy"] = app.clip.clone().into(); }
-        if let Some((program, args, pause)) = app.run_request.take() {
-            view["run"] = serde_json::json!({"program":program,"args":args,"pause":pause});
+        if let Some(run) = app.run_request.take() {
+            let env: Vec<String> = run.env.iter().map(|(k, v)| format!("{k}={v}")).collect();
+            let dir = run.dir.map(|d| d.display().to_string()).unwrap_or_default();
+            view["run"] = serde_json::json!({"program":run.program,"args":run.args,"pause":run.pause,"embed":run.embed,"env":env,"dir":dir});
         }
         let mut bytes = serde_json::to_vec(&view)?;
         bytes.push(b'\n');
@@ -157,4 +169,17 @@ fn serve(app: &mut App, editor: UnixStream) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bad_line_is_not_an_event() {
+        assert!(parse_event("not json").is_none());
+        assert!(parse_event("{\"Kind\": 5}").is_none());
+        assert!(parse_event("").is_none());
+        assert_eq!(parse_event("{\"Kind\":\"focus\"}").map(|e| e.kind), Some("focus".to_string()));
+    }
 }

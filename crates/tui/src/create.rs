@@ -46,13 +46,13 @@ pub(super) fn remove(path: &Path) -> io::Result<()> {
     if path.is_dir() { fs::remove_dir_all(path) } else { fs::remove_file(path) }
 }
 
-fn expand(dir: &Path, depth: usize, open: &HashSet<PathBuf>, out: &mut Vec<Node>) {
-    for mut node in list_dir(dir, depth) {
+fn expand(dir: &Path, depth: usize, hidden: bool, open: &HashSet<PathBuf>, out: &mut Vec<Node>) {
+    for mut node in list_dir(dir, depth, hidden) {
         node.open = node.dir && open.contains(&node.path);
         let (path, is_open) = (node.path.clone(), node.open);
         out.push(node);
         if is_open {
-            expand(&path, depth + 1, open, out);
+            expand(&path, depth + 1, hidden, open, out);
         }
     }
 }
@@ -73,11 +73,11 @@ impl App {
     }
 
     /// Read the list of files again. The open folders stay open, and `show` is made visible.
-    fn reload_tree(&mut self, show: &Path) {
+    pub(super) fn reload_tree(&mut self, show: &Path) {
         let mut open: HashSet<PathBuf> = self.tree.iter().filter(|n| n.open).map(|n| n.path.clone()).collect();
         open.extend(show.ancestors().skip(1).take_while(|p| p.starts_with(&self.root) && *p != self.root).map(Path::to_path_buf));
         let mut tree = vec![];
-        expand(&self.root, 0, &open, &mut tree);
+        expand(&self.root, 0, self.cfg.show_hidden, &open, &mut tree);
         self.tree = tree;
         self.sel = self.tree.iter().position(|n| n.path == show).unwrap_or(0);
     }
