@@ -231,17 +231,34 @@ impl App {
         let (cur_line, sel) = d.buf.cursor_view(self.panes[pane].id);
         let tab = self.cfg.tab_size_for(d.lang_name());
         let pair = if focused && sel.is_none() && d.buf.extra_selections().is_empty() { d.buf.bracket_pair() } else { None };
-        let mut cursor_col = None;
+        let mut cursor_at = None;
         let mut lines = Vec::with_capacity(area.height as usize);
-        for row in 0..area.height as usize {
-            let ln = sy + row;
-            if ln >= d.buf.line_count() {
-                break;
+        // What each screen row shows: the line, the first cell, the number of cells, and whether it
+        // is the first and the last row of its line. With soft wrap, a line can take many rows.
+        let wrap = self.cfg.soft_wrap;
+        let count = d.buf.line_count();
+        let mut plan: Vec<(usize, usize, usize, bool, bool)> = vec![];
+        if wrap {
+            let (mut ln, mut sub) = (sy.min(count - 1), if focused { d.sub } else { 0 });
+            while plan.len() < area.height as usize && ln < count {
+                let rows = width::wrap_rows(&d.buf.line_text(ln), tab, text_w);
+                let sub_here = sub.min(rows.len() - 1);
+                for (k, r) in rows.iter().enumerate().skip(sub_here).take(area.height as usize - plan.len()) {
+                    plan.push((ln, r.start, r.end - r.start, k == 0, k + 1 == rows.len()));
+                }
+                (ln, sub) = (ln + 1, 0);
             }
+        } else {
+            plan.extend((sy..count).take(area.height as usize).map(|ln| (ln, sx, text_w, true, true)));
+        }
+        for (row, &(ln, sx, text_w, first_row, last_row)) in plan.iter().enumerate() {
             let start = d.buf.line_start(ln);
             let full = d.buf.line_text(ln);
             if focused && ln == cur_line {
-                cursor_col = Some(width::cell_at(&full, d.buf.line_col().1, tab));
+                let c = width::cell_at(&full, d.buf.line_col().1, tab);
+                if c >= sx && (c < sx + text_w || (wrap && last_row && c == sx + text_w)) {
+                    cursor_at = Some((c - sx, row));
+                }
             }
             let line_len_chars = full.chars().count();
             let mut glyphs = width::visible(&full, sx..sx + text_w, tab);
@@ -318,7 +335,7 @@ impl App {
                 None if ln == cur_line => theme.accent,
                 None => theme.gutter,
             };
-            let (mark, color) = match d.marks.get(&ln) {
+            let (mark, color) = match d.marks.get(&ln).filter(|_| first_row) {
                 Some(git::Mark::Added) => ("▎", theme.git_added),
                 Some(git::Mark::Modified) => ("▎", theme.git_modified),
                 Some(git::Mark::Deleted) => ("▁", theme.git_deleted),
@@ -337,12 +354,16 @@ impl App {
             if caret_at_end {
                 spans.push(json!({"text":" ","style":{"reverse":true}}));
             }
-            let number = if self.cfg.line_numbers { format!("{:>w$}  ", ln+1, w=g as usize-3) } else { " ".to_string() };
+            let number = match (self.cfg.line_numbers, first_row) {
+                (true, true) => format!("{:>w$}  ", ln+1, w=g as usize-3),
+                (true, false) => " ".repeat(g as usize - 1),
+                (false, _) => " ".to_string(),
+            };
             lines.push(json!({"mark":mark,"color":color,"number":number,
                 "fg":num_color,"current":focused && ln==cur_line && self.cfg.highlight_line,"spans":spans}));
         }
-        let cursor = cursor_col.filter(|&c| self.focus == Focus::Editor && c >= sx && c - sx < text_w)
-            .map(|c| (area.x as usize + g as usize + c - sx, area.y as usize + cur_line - sy));
+        let cursor = cursor_at.filter(|_| self.focus == Focus::Editor)
+            .map(|(c, row)| (area.x as usize + g as usize + c, area.y as usize + row));
         json!({"area":area,"lines":lines,"cursor":cursor,"thumb":thumb(d.buf.line_count(),area.height as usize,sy)})
     }
 }

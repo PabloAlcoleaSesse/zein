@@ -65,6 +65,7 @@ pub(super) enum Cmd {
     Symbols,
     Keymap,
     Blame,
+    Wrap,
 }
 
 /// Every command with its name and key. The palette shows this list.
@@ -108,6 +109,7 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
     (Cmd::RunTarget, "Choose the run target", "Shift+F5"),
     (Cmd::Read, "Read the Markdown file with leaf", "Alt+M"),
     (Cmd::Settings, "Settings", ""),
+    (Cmd::Wrap, "Soft wrap on or off", ""),
     (Cmd::Keymap, "Edit the keymap file", ""),
     (Cmd::Definition, "Go to definition", "F12"),
     (Cmd::Hover, "Show information about the code", "F2"),
@@ -313,6 +315,13 @@ impl App {
         }
         self.cancel_completion();
         let page = self.edit_area.height.max(1) as usize;
+        let wrap = self.cfg.soft_wrap;
+        if wrap && matches!(k.code, KeyCode::Up | KeyCode::Down | KeyCode::PageUp | KeyCode::PageDown) {
+            let down = matches!(k.code, KeyCode::Down | KeyCode::PageDown);
+            let rows = if matches!(k.code, KeyCode::Up | KeyCode::Down) { 1 } else { page };
+            (0..rows).for_each(|_| self.move_visual(down, shift));
+            return self.follow_cursor();
+        }
         let unit = self.cfg.indent_unit_for(self.docs[self.active].lang_name());
         let b = &mut self.doc().buf;
         match k.code {
@@ -325,12 +334,12 @@ impl App {
             KeyCode::Delete => b.delete_forward(),
             KeyCode::Left => b.left(shift),
             KeyCode::Right => b.right(shift),
-            KeyCode::Up => b.up(shift),
-            KeyCode::Down => b.down(shift),
+            KeyCode::Up if !wrap => b.up(shift),
+            KeyCode::Down if !wrap => b.down(shift),
             KeyCode::Home => b.home(),
             KeyCode::End => b.end(),
-            KeyCode::PageUp => (0..page).for_each(|_| b.up(shift)),
-            KeyCode::PageDown => (0..page).for_each(|_| b.down(shift)),
+            KeyCode::PageUp if !wrap => (0..page).for_each(|_| b.up(shift)),
+            KeyCode::PageDown if !wrap => (0..page).for_each(|_| b.down(shift)),
             _ => return,
         }
         self.follow_cursor();
@@ -491,6 +500,7 @@ impl App {
             Cmd::Read => self.read_markdown(),
             Cmd::Settings => self.overlay = Some(Overlay::Settings(0)),
             Cmd::Keymap => self.edit_keymap(),
+            Cmd::Wrap => self.toggle_wrap(),
             Cmd::Blame => self.blame_command(),
             Cmd::NewFile | Cmd::NewFolder => self.ask_new_entry(cmd == Cmd::NewFolder),
             Cmd::GotoLine => self.overlay = Some(Overlay::Goto(String::new())),
@@ -552,9 +562,14 @@ impl App {
     pub(super) fn place_cursor(&mut self, x: u16, y: u16, select: bool) {
         let (a, g) = (self.edit_area, self.gutter);
         let tab = self.cfg.tab_size_for(self.docs[self.active].lang_name());
+        let (row, column) = (y.saturating_sub(a.y) as usize, x.saturating_sub(a.x + g) as usize);
+        let (line, cell) = if self.cfg.soft_wrap {
+            self.wrapped_click(row, column)
+        } else {
+            let d = &self.docs[self.active];
+            ((d.sy + row).min(d.buf.line_count() - 1), d.sx + column)
+        };
         let d = self.doc();
-        let line = (d.sy + y.saturating_sub(a.y) as usize).min(d.buf.line_count() - 1);
-        let cell = d.sx + x.saturating_sub(a.x + g) as usize;
         let col = super::width::char_at(&d.buf.line_text(line), cell, tab);
         d.buf.set_cursor_at(line, col, select);
         self.follow_cursor();

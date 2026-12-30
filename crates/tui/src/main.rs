@@ -25,6 +25,7 @@ mod source;
 mod start;
 mod targets;
 mod width;
+mod wrap;
 
 use config::Config;
 use overlay::{Completions, Overlay};
@@ -54,6 +55,7 @@ struct Doc {
     backing_up: bool,
     sx: usize, // first visible column
     sy: usize, // first visible line
+    sub: usize, // with soft wrap: the first visible row of that line
     hl: Option<highlight::Lines>,
     hl_sent: Option<u64>, // text version that we sent to the worker
     hl_done: Option<u64>, // text version of `hl`
@@ -73,7 +75,7 @@ impl Doc {
     fn new(buf: Buffer) -> Self {
         let id = NEXT_DOC.fetch_add(1, Ordering::Relaxed);
         let now = Instant::now();
-        Self { id, buf, saving: false, checking: false, check_failed: false, recovery_source: None, backup_version: None, backing_up: false, sx: 0, sy: 0, hl: None, hl_sent: None, hl_done: None, marks: HashMap::new(), git_stale: true, git_version: 0, git_edit: now, git_working: false, lsp_opened: false, lsp_sent: None, lsp_seen: 0, lsp_edit: now, diags: vec![] }
+        Self { id, buf, saving: false, checking: false, check_failed: false, recovery_source: None, backup_version: None, backing_up: false, sx: 0, sy: 0, sub: 0, hl: None, hl_sent: None, hl_done: None, marks: HashMap::new(), git_stale: true, git_version: 0, git_edit: now, git_working: false, lsp_opened: false, lsp_sent: None, lsp_seen: 0, lsp_edit: now, diags: vec![] }
     }
     fn path(&self) -> Option<&Path> {
         self.buf.path.as_deref()
@@ -515,6 +517,9 @@ impl App {
     }
 
     fn follow_cursor(&mut self) {
+        if self.cfg.soft_wrap {
+            return self.follow_cursor_wrapped();
+        }
         let margin = self.cfg.scroll_margin;
         let tab = self.cfg.tab_size_for(self.docs[self.active].lang_name());
         let h = self.edit_area.height as usize;
