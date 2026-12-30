@@ -85,17 +85,27 @@ fn bad_input_does_not_panic() {
 fn word(lang: Lang, text: &str, line: usize, word: &str) -> Option<Class> {
     let l = classes(lang, text);
     let col = text.lines().nth(line)?.find(word)?;
-    l[line].iter().rev().find(|&&(a, b, _)| a <= col && b >= col + word.len()).map(|s| s.2)
+    l[line]
+        .iter()
+        .rev()
+        .find(|&&(a, b, _)| a <= col && b >= col + word.len())
+        .map(|s| s.2)
 }
 
 #[test]
 fn rust_methods_and_libraries_have_their_own_class() {
     let code = "use std::collections::HashMap;\nfn main() {\n    let s = std::fs::read_to_string(p);\n    obj.method(x);\n}\nimpl Foo { fn bar(&self) {} }\n";
     assert_eq!(word(Lang::Rust, code, 0, "std"), Some(Class::Module));
-    assert_eq!(word(Lang::Rust, code, 0, "collections"), Some(Class::Module));
+    assert_eq!(
+        word(Lang::Rust, code, 0, "collections"),
+        Some(Class::Module)
+    );
     assert_eq!(word(Lang::Rust, code, 2, "std"), Some(Class::Module));
     assert_eq!(word(Lang::Rust, code, 2, "fs"), Some(Class::Module));
-    assert_eq!(word(Lang::Rust, code, 2, "read_to_string"), Some(Class::Function));
+    assert_eq!(
+        word(Lang::Rust, code, 2, "read_to_string"),
+        Some(Class::Function)
+    );
     assert_eq!(word(Lang::Rust, code, 3, "method"), Some(Class::Method));
     assert_eq!(word(Lang::Rust, code, 5, "bar"), Some(Class::Method));
     assert_eq!(word(Lang::Rust, code, 1, "main"), Some(Class::Function));
@@ -124,4 +134,88 @@ fn go_methods_and_packages() {
 fn javascript_methods() {
     let code = "class A { m() { this.run(); } }\n";
     assert_eq!(word(Lang::JavaScript, code, 0, "run"), Some(Class::Method));
+}
+
+#[test]
+fn astro_and_css_files_have_a_language() {
+    assert_eq!(
+        lang_for_path(Path::new("src/pages/index.astro")),
+        Some(Lang::Astro)
+    );
+    assert_eq!(lang_for_path(Path::new("a.css")), Some(Lang::Css));
+    assert_eq!(Lang::Astro.name(), "astro");
+}
+
+#[test]
+fn astro_colours_the_markup_and_the_code_inside_it() {
+    let text = "---\nconst title: string = \"Hi\";\n---\n<h1 class=\"big\">{title}</h1>\n<style>\n  h1 { color: red; }\n</style>\n";
+    let l = classes(Lang::Astro, text);
+    assert!(
+        has(&l[1], 0, 5, Class::Keyword),
+        "frontmatter is TypeScript: {:?}",
+        l[1]
+    );
+    assert!(has(&l[1], 22, 26, Class::String), "{:?}", l[1]);
+    assert!(has(&l[3], 1, 3, Class::Tag), "{:?}", l[3]);
+    assert!(has(&l[3], 4, 9, Class::Property), "{:?}", l[3]);
+    assert!(
+        l[5].iter()
+            .any(|&(_, _, c)| c == Class::Property || c == Class::Constant || c == Class::Keyword),
+        "style is CSS: {:?}",
+        l[5]
+    );
+}
+
+#[test]
+fn css_colours_selectors_properties_and_values() {
+    let l = classes(Lang::Css, "a { color: #fff; margin: 4px; } /* note */\n");
+    assert!(!l[0].is_empty());
+    assert!(
+        l[0].iter().any(|&(_, _, c)| c == Class::Comment),
+        "{:?}",
+        l[0]
+    );
+    assert!(
+        l[0].iter().any(|&(_, _, c)| c == Class::Number),
+        "{:?}",
+        l[0]
+    );
+}
+
+#[test]
+fn more_languages_have_colours() {
+    let cases = [
+        ("index.html", Lang::Html, "<p class=\"a\">hi</p>\n"),
+        ("App.vue", Lang::Html, "<template><p>hi</p></template>\n"),
+        ("App.svelte", Lang::Html, "<p>hi</p>\n"),
+        ("ci.yml", Lang::Yaml, "name: build # note\non: push\n"),
+        ("a.yaml", Lang::Yaml, "k: v\n"),
+        ("a.cpp", Lang::Cpp, "int main() { return 0; } // x\n"),
+        ("b.hpp", Lang::Cpp, "class A {};\n"),
+        ("A.java", Lang::Java, "class A { int x = 1; } // x\n"),
+        ("a.rb", Lang::Ruby, "def hi\n  puts \"x\" # c\nend\n"),
+        ("a.lua", Lang::Lua, "local x = 1 -- c\nfunction f() end\n"),
+    ];
+    for (file, lang, text) in cases {
+        assert_eq!(lang_for_path(Path::new(file)), Some(lang), "{file}");
+        let l = classes(lang, text);
+        assert!(
+            l.iter().any(|line| !line.is_empty()),
+            "{file} has no colours"
+        );
+    }
+}
+
+#[test]
+fn script_and_style_inside_html_are_coloured_as_code() {
+    let l = classes(Lang::Html, "<script>\n  const x = 1;\n</script>\n");
+    assert!(has(&l[1], 2, 7, Class::Keyword), "{:?}", l[1]);
+}
+
+#[test]
+fn files_without_an_extension_are_found_by_name() {
+    assert_eq!(lang_for_path(Path::new("Rakefile")), Some(Lang::Ruby));
+    assert_eq!(lang_for_path(Path::new("Gemfile")), Some(Lang::Ruby));
+    assert_eq!(lang_for_path(Path::new(".bashrc")), Some(Lang::Bash));
+    assert_eq!(lang_for_path(Path::new("Makefile")), None);
 }
