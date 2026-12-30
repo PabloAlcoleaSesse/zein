@@ -64,6 +64,7 @@ pub(super) enum Cmd {
     Actions,
     Symbols,
     Keymap,
+    Blame,
 }
 
 /// Every command with its name and key. The palette shows this list.
@@ -124,6 +125,7 @@ pub(super) const COMMANDS: &[(Cmd, &str, &str)] = &[
     (Cmd::Changes, "Git: show the changes in the sidebar", "Alt+G"),
     (Cmd::CommitView, "Git: open the commit view", "Alt+Shift+G"),
     (Cmd::Graph, "Git: show the commit graph", ""),
+    (Cmd::Blame, "Git: show who changed this line", ""),
     (Cmd::Theme, "Switch theme", ""),
     (Cmd::Tutorial, "Open the tutorial", ""),
     (Cmd::Quit, "Quit", "Ctrl+Q"),
@@ -489,6 +491,7 @@ impl App {
             Cmd::Read => self.read_markdown(),
             Cmd::Settings => self.overlay = Some(Overlay::Settings(0)),
             Cmd::Keymap => self.edit_keymap(),
+            Cmd::Blame => self.blame_command(),
             Cmd::NewFile | Cmd::NewFolder => self.ask_new_entry(cmd == Cmd::NewFolder),
             Cmd::GotoLine => self.overlay = Some(Overlay::Goto(String::new())),
             Cmd::Palette => {

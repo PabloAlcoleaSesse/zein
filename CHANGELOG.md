@@ -25,6 +25,7 @@ First release.
 - **Quick commands:** comment lines (`Ctrl+/`), go to the matching bracket (`Ctrl+]`, and the pair shows in bold), and go back or forward after a jump (`Ctrl+O`, `Ctrl+Shift+O`).
 - **Language server commands:** format the file (`F7`, or on save with `format_on_save`), rename a symbol in all files (`F6`), find references (`Shift+F12`), fixes and refactorings (`F4`) and go to a symbol (`F9`). Each one also has a palette command.
 - **Keymap:** bind any key to any command in `keymap.toml`. The palette command "Edit the keymap file" creates it. See `docs/CONFIG.md`.
+- **Git blame:** the palette command "Git: show who changed this line" shows the author, the time and the message of the commit. With `show_blame = true`, the status bar shows it for the line of the cursor. It works for unsaved text too.
 - **Markdown:** read a Markdown file with `leaf` inside the edit area, and click Write to edit it.
 - **Git:** changes in the sidebar (`Alt+G`) with staging and commits, a full commit view with the diff (`Alt+Shift+G`) and a graph of all branches.
 - **Interface:** tabs, a scrollbar, indent guides, icons, a status bar with the branch and the problem counts, and the `frame` option.

@@ -4,7 +4,7 @@ use std::{
     collections::HashMap,
     fs,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
     sync::mpsc::{Receiver, Sender, channel},
     thread,
 };
@@ -23,6 +23,8 @@ pub enum Request {
     Status,
     Marks { doc: u64, version: u64, path: PathBuf, text: Text },
     Files(u64),
+    /// Who wrote a line. `text` is the text in the editor when it differs from the file on disk.
+    Blame { doc: u64, version: u64, line: usize, path: PathBuf, text: Option<String> },
     Op(Op),
 }
 
@@ -52,6 +54,7 @@ pub enum Reply {
     Branch(String),
     Marks { doc: u64, version: u64, marks: Vec<(usize, Mark)> },
     Files(u64, Vec<String>),
+    Blame { doc: u64, version: u64, line: usize, blame: Option<Blame> },
     Op(Done),
 }
 
@@ -78,6 +81,7 @@ impl Worker {
                     }
                     Request::Marks { doc, version, path, text } => Reply::Marks { doc, version, marks: file_marks(&path, &text, &mut heads) },
                     Request::Files(id) => Reply::Files(id, list_project_files()),
+                    Request::Blame { doc, version, line, path, text } => Reply::Blame { doc, version, line, blame: blame(Path::new("."), &path, line + 1, text.as_deref()) },
                     Request::Op(op) => {
                         heads.clear();
                         Reply::Op(do_op(Path::new("."), op))
@@ -98,6 +102,88 @@ impl Worker {
     pub fn replies(&self) -> impl Iterator<Item = Reply> + '_ {
         self.rx.try_iter()
     }
+}
+
+/// Who last changed a line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Blame {
+    pub hash: String,
+    pub author: String,
+    /// Seconds since 1970.
+    pub time: i64,
+    pub summary: String,
+}
+
+impl Blame {
+    /// The line is not in a commit yet.
+    pub fn uncommitted(&self) -> bool {
+        self.hash.bytes().all(|b| b == b'0')
+    }
+}
+
+/// Read the output of `git blame --porcelain` for one line.
+pub fn parse_blame(out: &str) -> Option<Blame> {
+    let mut lines = out.lines();
+    let hash = lines.next()?.split(' ').next().filter(|h| h.len() >= 40 && h.bytes().all(|b| b.is_ascii_hexdigit()))?.to_string();
+    let (mut author, mut time, mut summary) = (String::new(), 0, String::new());
+    for l in lines {
+        if let Some(v) = l.strip_prefix("author ") {
+            author = v.to_string();
+        } else if let Some(v) = l.strip_prefix("author-time ") {
+            time = v.trim().parse().unwrap_or(0);
+        } else if let Some(v) = l.strip_prefix("summary ") {
+            summary = v.to_string();
+        } else if l.starts_with('\t') {
+            break;
+        }
+    }
+    Some(Blame { hash, author, time, summary })
+}
+
+/// "3 days ago". `secs` is how long ago.
+pub fn relative_time(secs: i64) -> String {
+    let (n, unit) = match secs {
+        i64::MIN..=59 => return "just now".into(),
+        60..=3_599 => (secs / 60, "minute"),
+        3_600..=86_399 => (secs / 3_600, "hour"),
+        86_400..=2_591_999 => (secs / 86_400, "day"),
+        2_592_000..=31_535_999 => (secs / 2_592_000, "month"),
+        _ => (secs / 31_536_000, "year"),
+    };
+    format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" })
+}
+
+/// The text for the status bar.
+pub fn blame_text(b: &Blame, now: i64) -> String {
+    if b.uncommitted() {
+        return "Not committed yet".into();
+    }
+    format!("{}, {} · {}", b.author, relative_time(now - b.time), b.summary)
+}
+
+/// Run `git blame` for the line `line` (counting from 1) of `path`. With `contents`, Git blames that text and not the file.
+pub fn blame(dir: &Path, path: &Path, line: usize, contents: Option<&str>) -> Option<Blame> {
+    use std::io::Write;
+    let range = format!("{line},{line}");
+    let mut cmd = command(dir);
+    cmd.args(["blame", "--porcelain", "-L", &range]);
+    if contents.is_some() {
+        cmd.args(["--contents", "-"]);
+    }
+    cmd.arg("--").arg(path).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    let mut child = cmd.spawn().ok()?;
+    let mut stdin = child.stdin.take()?;
+    if let Some(text) = contents {
+        let text = text.to_string();
+        // A thread writes the text, so that a big file cannot block the pipes.
+        std::thread::spawn(move || {
+            let _ = stdin.write_all(text.as_bytes());
+        });
+    } else {
+        drop(stdin);
+    }
+    let out = child.wait_with_output().ok()?;
+    out.status.success().then(|| parse_blame(&String::from_utf8_lossy(&out.stdout))).flatten()
 }
 
 /// The name of the current branch. Empty outside a Git project.
@@ -596,5 +682,71 @@ mod tests {
         let done = do_op(dir, Op::Commit("feat: again".into()));
         assert!(done.error.is_some() && !done.changed);
         assert_eq!(do_op(dir, Op::Log).log.unwrap().len(), 1);
+    }
+
+    const PORCELAIN: &str = "3f1c2a9d4b5e6f708192a3b4c5d6e7f8091a2b3c 7 12 1\n\
+author Ana García\nauthor-mail <ana@example.com>\nauthor-time 1700000000\nauthor-tz +0100\n\
+committer Ana\ncommitter-time 1700000000\nsummary Fix the parser: handle empty input\nprevious 0a1b 1\nfilename src/a.rs\n\tlet x = 1;\n";
+
+    #[test]
+    fn blame_reads_the_porcelain_form() {
+        let b = parse_blame(PORCELAIN).unwrap();
+        assert_eq!(b.hash, "3f1c2a9d4b5e6f708192a3b4c5d6e7f8091a2b3c");
+        assert_eq!((b.author.as_str(), b.time), ("Ana García", 1_700_000_000));
+        assert_eq!(b.summary, "Fix the parser: handle empty input");
+        assert!(!b.uncommitted());
+        assert!(parse_blame("").is_none());
+        assert!(parse_blame("fatal: no such path").is_none());
+    }
+
+    #[test]
+    fn a_line_that_is_not_committed_has_the_zero_hash() {
+        let out = format!("{} 3 3 1\nauthor Not Committed Yet\nauthor-time 1700000000\nsummary Version of a.rs from a.rs\nfilename a.rs\n\tx\n", "0".repeat(40));
+        let b = parse_blame(&out).unwrap();
+        assert!(b.uncommitted());
+        assert_eq!(blame_text(&b, 1_700_000_100), "Not committed yet");
+    }
+
+    #[test]
+    fn blame_text_shows_who_when_and_why() {
+        let b = parse_blame(PORCELAIN).unwrap();
+        assert_eq!(blame_text(&b, 1_700_000_000 + 3 * 86_400), "Ana García, 3 days ago · Fix the parser: handle empty input");
+    }
+
+    #[test]
+    fn times_read_like_people_say_them() {
+        let ago = |secs| relative_time(secs);
+        assert_eq!(ago(-5), "just now");
+        assert_eq!(ago(30), "just now");
+        assert_eq!(ago(60), "1 minute ago");
+        assert_eq!(ago(59 * 60), "59 minutes ago");
+        assert_eq!(ago(3_600), "1 hour ago");
+        assert_eq!(ago(23 * 3_600), "23 hours ago");
+        assert_eq!(ago(86_400), "1 day ago");
+        assert_eq!(ago(29 * 86_400), "29 days ago");
+        assert_eq!(ago(40 * 86_400), "1 month ago");
+        assert_eq!(ago(200 * 86_400), "6 months ago");
+        assert_eq!(ago(400 * 86_400), "1 year ago");
+        assert_eq!(ago(900 * 86_400), "2 years ago");
+    }
+
+    #[test]
+    fn blame_in_a_real_repository_follows_unsaved_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let run = |args: &[&str]| {
+            let out = std::process::Command::new("git").args(["-C"]).arg(dir.path()).args(["-c", "user.name=Tess", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]).args(args).output().unwrap();
+            assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        run(&["init", "-q"]);
+        std::fs::write(dir.path().join("a.txt"), "one\ntwo\n").unwrap();
+        run(&["add", "a.txt"]);
+        run(&["commit", "-q", "-m", "first lines"]);
+        let b = blame(dir.path(), Path::new("a.txt"), 1, None).unwrap();
+        assert_eq!((b.author.as_str(), b.summary.as_str()), ("Tess", "first lines"));
+        // The editor holds text that is not on disk: a new line 2 is not committed, and "two" moved to line 3.
+        let text = "one\nnew\ntwo\n";
+        assert!(blame(dir.path(), Path::new("a.txt"), 2, Some(text)).unwrap().uncommitted());
+        assert_eq!(blame(dir.path(), Path::new("a.txt"), 3, Some(text)).unwrap().summary, "first lines");
+        assert!(blame(dir.path(), Path::new("missing.txt"), 1, None).is_none());
     }
 }

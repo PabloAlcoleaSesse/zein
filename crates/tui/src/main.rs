@@ -1,3 +1,4 @@
+mod blame;
 mod config;
 mod create;
 mod icons;
@@ -182,6 +183,7 @@ struct App {
     config_file: Option<PathBuf>,
     nav: nav::Nav,
     keymap: keymap::Keymap,
+    blame: blame::BlameState,
     /// A language server request that waits for its answer (format, rename, references, fixes, symbols).
     pending: Option<lsp_edit::Pending>,
     side_file: Option<PathBuf>,
@@ -254,6 +256,7 @@ impl App {
             config_file: config::Config::path(),
             nav: nav::Nav::default(),
             keymap: keymap::Keymap::default(),
+            blame: blame::BlameState::default(),
             pending: None,
             side_file: owner::path_for(&std::env::current_dir().unwrap_or_default()),
             side_was_shown: false,
@@ -915,9 +918,11 @@ impl App {
                     }
                 }
                 git::Reply::Files(id, files) => self.picker_files(id, files),
+                git::Reply::Blame { doc, version, line, blame } => self.on_blame(doc, version, line, blame),
                 git::Reply::Op(done) => self.source_done(done),
             }
         }
+        self.tick_blame();
         if self.git_stale {
             self.git_stale = false;
             self.git_pending += 1;
@@ -985,7 +990,7 @@ impl App {
         }
         // A server can send problems at any time.
         let lsp = self.servers.values().any(|s| matches!(s, lsp::State::Running(_))).then_some(Duration::from_millis(100));
-        lsp.into_iter().chain(self.backup_delay()).chain(self.poll_delay()).chain(self.autosave_delay()).chain(self.pending_delay()).chain(self.side_delay()).min()
+        lsp.into_iter().chain(self.backup_delay()).chain(self.poll_delay()).chain(self.autosave_delay()).chain(self.pending_delay()).chain(self.blame_delay()).chain(self.side_delay()).min()
     }
 }
 

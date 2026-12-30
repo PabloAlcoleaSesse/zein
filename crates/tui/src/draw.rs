@@ -198,7 +198,8 @@ impl App {
         }).collect() };
         let (l, c) = d.buf.line_col();
         let problem = d.diags.iter().find(|g| g.line <= l && l <= g.end_line).and_then(|g| g.message.lines().next());
-        let note = if self.msg.is_empty() { problem.unwrap_or("") } else { &self.msg };
+        let blame = self.blame_note();
+        let note = if !self.msg.is_empty() { &self.msg } else { problem.or(blame.as_deref()).unwrap_or("") };
         let spec = d.path().and_then(|p| super::lsp::spec_for(p, &self.cfg.lsp));
         let lsp = spec.as_ref().and_then(|spec| self.servers.get(&spec.key)).map(|s| s.label());
         let count = |sev| d.diags.iter().filter(|g| g.severity == sev).count();

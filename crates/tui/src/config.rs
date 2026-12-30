@@ -309,6 +309,8 @@ pub struct Config {
     pub line_numbers: bool,
     /// Give the line of the cursor its own background.
     pub highlight_line: bool,
+    /// Show who changed the line of the cursor in the status bar.
+    pub show_blame: bool,
     /// Show the files and folders whose name starts with a dot.
     pub show_hidden: bool,
     /// Seconds between two looks at the file on disk.
@@ -357,6 +359,7 @@ pub const SETTINGS: &[Spec] = &[
     Spec { key: "autosave_delay", label: "Autosave after (seconds)", group: "Editor", kind: Kind::Number { min: 0, max: 600, step: 5 }, help: "Save a changed file after this long without typing. 0 is off." },
     Spec { key: "line_numbers", label: "Line numbers", group: "View", kind: Kind::Bool, help: "Show the number of each line." },
     Spec { key: "highlight_line", label: "Highlight the current line", group: "View", kind: Kind::Bool, help: "Give the line of the cursor its own background." },
+    Spec { key: "show_blame", label: "Git blame in the status bar", group: "View", kind: Kind::Bool, help: "Show who changed the line of the cursor, when, and why." },
     Spec { key: "theme", label: "Theme", group: "View", kind: Kind::Choice(THEMES), help: "Colors set in [colors] of the config file stay for the next start only." },
     Spec { key: "icons", label: "Icons", group: "View", kind: Kind::Bool, help: "Nerd Font icons in the sidebar and the top bar." },
     Spec { key: "frame", label: "Frame", group: "View", kind: Kind::Bool, help: "A rounded frame around the sidebar and the editor." },
@@ -423,6 +426,7 @@ impl Config {
             "autosave_delay" => self.autosave_delay.to_string(),
             "line_numbers" => bool(self.line_numbers),
             "highlight_line" => bool(self.highlight_line),
+            "show_blame" => bool(self.show_blame),
             "theme" => format!("\"{}\"", self.theme.name),
             "icons" => bool(self.icons),
             "frame" => bool(self.frame),
@@ -472,6 +476,7 @@ impl Config {
             autosave_delay: 0,
             line_numbers: true,
             highlight_line: true,
+            show_blame: false,
             show_hidden: false,
             reload_interval: 2,
             theme: Theme::terminal(),
@@ -556,6 +561,7 @@ impl Config {
             "format_on_save" => self.format_on_save = parse_bool(value)?,
             "line_numbers" => self.line_numbers = parse_bool(value)?,
             "highlight_line" => self.highlight_line = parse_bool(value)?,
+            "show_blame" => self.show_blame = parse_bool(value)?,
             "show_hidden" => self.show_hidden = parse_bool(value)?,
             "scroll_margin" => match value.parse::<usize>() {
                 Ok(n @ 0..=20) => self.scroll_margin = n,
