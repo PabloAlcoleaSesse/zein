@@ -28,7 +28,7 @@ fn now() -> i64 {
 }
 
 impl App {
-    /// The command "Git: show who changed this line". It works even when the setting is off.
+    /// The command "Git: blame, show who changed this line". It works even when the setting is off.
     pub(super) fn blame_command(&mut self) {
         if self.docs[self.active].buf.path.is_none() {
             self.msg = "Save the file first.".into();

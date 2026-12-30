@@ -2,11 +2,22 @@
 
 **A fast, modeless terminal text editor. Type to insert text. Press `Ctrl+K` to see every command.**
 
-<!-- Screenshot or GIF: add it here when the maintainer has a capture. -->
+![Zein: the start screen, a project and the file finder](docs/media/hero.gif)
 
 Zein has no Normal or Insert modes, so you do not need to learn commands first. It is for people who want the speed of Neovim and the ease of Zed, in the terminal.
 
 Status: first usable version. It is good for daily editing. Read "Known limits" before you rely on it.
+
+## Gallery
+
+| | |
+| --- | --- |
+| ![The command palette](docs/media/palette.gif) **Command palette.** Every command, with its key. | ![Several cursors](docs/media/multicursor.gif) **Several cursors.** `Ctrl+D` adds the next match. |
+| ![Language server](docs/media/lsp.gif) **Language server.** Format, rename, references and symbols. | ![Git](docs/media/git.gif) **Git.** Marks in the gutter, blame, changes and the graph. |
+| ![Soft wrap](docs/media/wrap.gif) **Soft wrap.** Long lines continue on the next rows. | ![Settings](docs/media/settings.gif) **Settings.** Change an option or a theme in the dialog. |
+| ![Project search](docs/media/search.gif) **Project search.** `Ctrl+T` finds text in all files. | |
+
+The pictures come from fake projects. To make them again, run `docs/media/record.sh` (it needs [VHS](https://github.com/charmbracelet/vhs)).
 
 ## Requirements
 
