@@ -52,7 +52,7 @@ The pictures come from fake projects. To make the GIFs again, run `docs/media/re
 
 ## Install
 
-Install with Homebrew (macOS and Linux x86_64):
+Install with Homebrew (macOS and Linux):
 
 ```sh
 brew install PabloAlcoleaSesse/zein/zein
@@ -80,8 +80,8 @@ Or download an archive from the [releases page](https://github.com/PabloAlcoleaS
 
 ```sh
 shasum -a 256 -c SHA256SUMS --ignore-missing
-tar xzf zein-v0.1.0-aarch64-apple-darwin.tar.gz
-cd zein-v0.1.0-aarch64-apple-darwin && ./zein
+tar xzf zein-v0.1.1-aarch64-apple-darwin.tar.gz
+cd zein-v0.1.1-aarch64-apple-darwin && ./zein
 ```
 
 The macOS binaries are not signed. If you download one with a browser, macOS blocks it. Remove the mark with `xattr -d com.apple.quarantine zein`. A download with `curl` has no mark.

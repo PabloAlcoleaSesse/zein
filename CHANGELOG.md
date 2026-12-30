@@ -7,6 +7,8 @@ The project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-30
+
 ### Added
 
 - **Release:** a Linux arm64 archive, and a Homebrew tap that the release workflow updates. Install with `brew install PabloAlcoleaSesse/zein/zein`.
