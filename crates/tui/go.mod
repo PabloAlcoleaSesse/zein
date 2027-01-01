@@ -3,10 +3,10 @@ module github.com/PabloAlcoleaSesse/zein/tui
 go 1.26.0
 
 require (
-	charm.land/bubbletea/v2 v2.4.1
+	charm.land/bubbletea/v2 v2.4.2
 	charm.land/cvt v1.1.0
 	github.com/charmbracelet/colorprofile v0.4.3
-	github.com/charmbracelet/ultraviolet v0.0.0-20261216112014-4a8c41abade1
+	github.com/charmbracelet/ultraviolet v0.0.0-20261229025949-248a43a2084f
 	github.com/charmbracelet/x/ansi v0.12.2
 	github.com/creack/pty v1.1.24
 )
